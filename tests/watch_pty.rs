@@ -140,6 +140,17 @@ impl Session {
             thread::sleep(Duration::from_millis(10));
         }
         self.wait_for(b"\x1b[?1049l");
+        #[cfg(target_os = "macos")]
+        if baseline.c_lflag & libc::PENDIN == 0 {
+            // Darwin sets PENDIN on return to canonical mode. Query readable
+            // bytes as the next terminal reader would, without consuming input.
+            let mut readable: libc::c_int = 0;
+            // SAFETY: the slave is live and FIONREAD writes one C int.
+            assert_eq!(
+                unsafe { libc::ioctl(self.slave.as_raw_fd(), libc::FIONREAD, &mut readable) },
+                0
+            );
+        }
         let actual = attributes(&self.slave);
         assert_eq!(actual.c_iflag, baseline.c_iflag);
         assert_eq!(actual.c_oflag, baseline.c_oflag);
