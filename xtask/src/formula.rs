@@ -18,7 +18,7 @@ pub fn generate(tag: &str, archives: &[Archive]) -> Result<String, String> {
         }
         formula.push_str("  end\n");
     }
-    formula.push_str("\n  def install\n    bin.install \"ipnedir\"\n  end\n\n  test do\n    assert_equal \"ipnedir #{version}\\n\", shell_output(\"#{bin}/ipnedir --version\")\n    report = shell_output(\"#{bin}/ipnedir --offline\")\n    assert_equal [\"pub  4  -  -  -  -  -  -  -  -  -  -\", \"pub  6  -  -  -  -  -  -  -  -  -  -\"], report.lines.last(2).map(&:strip)\n    assert_match \"RX\", report\n    assert_match \"TX\", report\n  end\nend\n");
+    formula.push_str("\n  def install\n    bin.install \"ipnedir\"\n  end\n\n  test do\n    assert_equal \"ipnedir #{version}\\n\", shell_output(\"#{bin}/ipnedir --version\")\n    report = shell_output(\"#{bin}/ipnedir --offline\")\n    expected = [\"pub  4  -  -  -  -  -  -  -  -  -  -\", \"pub  6  -  -  -  -  -  -  -  -  -  -\"]\n    assert_equal expected, report.lines.last(2).map(&:strip)\n    assert_match \"RX\", report\n    assert_match \"TX\", report\n  end\nend\n");
     Ok(formula)
 }
 
