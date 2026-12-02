@@ -157,7 +157,15 @@ impl Session {
         assert_eq!(actual.c_cflag, baseline.c_cflag);
         assert_eq!(actual.c_lflag, baseline.c_lflag);
         assert_eq!(actual.c_cc, baseline.c_cc);
-        assert_eq!(flags(&self.slave), baseline_flags);
+        let actual_flags = flags(&self.slave);
+        #[cfg(target_os = "macos")]
+        let (actual_flags, baseline_flags) = {
+            // XNU records writes on the shared stdout/slave file description
+            // as FWASWRITTEN (bsd/sys/fcntl.h). Compare all other flags.
+            const FWASWRITTEN: libc::c_int = 0x0001_0000;
+            (actual_flags & !FWASWRITTEN, baseline_flags & !FWASWRITTEN)
+        };
+        assert_eq!(actual_flags, baseline_flags);
     }
 
     fn signal(&self, signal: i32) {

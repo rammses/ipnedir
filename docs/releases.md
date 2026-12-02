@@ -25,7 +25,7 @@ The only target/runner/archive naming source is
 
 ```sh
 cargo +1.100.0 run --locked -p xtask -- matrix
-cargo +1.100.0 run --locked -p xtask -- verify-tag v0.2.1
+cargo +1.100.0 run --locked -p xtask -- verify-tag v0.2.2
 cargo +1.100.0 build --release --locked --package ipnedir --bin ipnedir --target x86_64-unknown-linux-gnu
 ./target/x86_64-unknown-linux-gnu/release/ipnedir --version
 ./target/x86_64-unknown-linux-gnu/release/ipnedir --offline
@@ -51,11 +51,11 @@ Collect the four archive/record pairs from the **same successful source/run**
 into a fresh directory. Then:
 
 ```sh
-cargo +1.100.0 run --locked -p xtask -- prepare-release v0.2.1 dist/my-fresh-candidate-set
+cargo +1.100.0 run --locked -p xtask -- prepare-release v0.2.2 dist/my-fresh-candidate-set
 ruby -c dist/my-fresh-candidate-set/Formula/ipnedir.rb
 ```
 
-`v0.2.1` is version metadata during preparation; **no Git tag is required**.
+`v0.2.2` is version metadata during preparation; **no Git tag is required**.
 The generator recomputes hashes, checks every sidecar's target/name/version/
 identical source, and validates the actual archived executable headers. It
 rejects missing, renamed, swapped, tampered or extra inputs; symlinks, links,

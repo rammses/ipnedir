@@ -64,11 +64,11 @@ mod tests {
         assert_eq!(
             command(
                 root,
-                &["verify-tag".into(), "v0.2.1".into()],
+                &["verify-tag".into(), "v0.2.2".into()],
                 &Context::default()
             )
             .unwrap(),
-            "verified v0.2.1"
+            "verified v0.2.2"
         );
         assert_eq!(
             command(
@@ -98,7 +98,7 @@ mod tests {
         candidate_set(&dist);
         let args = vec![
             "prepare-release".into(),
-            "v0.2.1".into(),
+            "v0.2.2".into(),
             dist.0.clone().into(),
         ];
         let context = Context {
@@ -133,10 +133,10 @@ mod tests {
         let dist = Fixture::new();
         candidate_set(&dist);
         write_revision(&dist, &sha);
-        crate::package::prepare_release("v0.2.1", &dist.0).unwrap();
+        crate::package::prepare_release("v0.2.2", &dist.0).unwrap();
         let mut context = Context {
             ci_sha: Some(sha.clone()),
-            reference: "refs/tags/v0.2.1".into(),
+            reference: "refs/tags/v0.2.2".into(),
             repository: "rammses/ipnedir".into(),
         };
         let args: Vec<std::ffi::OsString> = vec![
@@ -144,7 +144,7 @@ mod tests {
             "workflow_dispatch".into(),
             "true".into(),
             "true".into(),
-            "v0.2.1".into(),
+            "v0.2.2".into(),
             dist.0.clone().into(),
         ];
         assert_eq!(
@@ -169,7 +169,7 @@ mod tests {
         }
         context.reference = "refs/heads/ipnedir-p1".into();
         assert!(command(&root.0, &args, &context).is_err());
-        context.reference = "refs/tags/v0.2.1".into();
+        context.reference = "refs/tags/v0.2.2".into();
         context.ci_sha = Some("a".repeat(40));
         assert!(command(&root.0, &args, &context).is_err());
         context.ci_sha = Some(sha);
@@ -228,10 +228,10 @@ mod tests {
         let dist = Fixture::new();
         candidate_set(&dist);
         write_revision(&dist, &sha);
-        crate::package::prepare_release("v0.2.1", &dist.0).unwrap();
+        crate::package::prepare_release("v0.2.2", &dist.0).unwrap();
         let context = Context {
             ci_sha: Some(sha),
-            reference: "refs/tags/v0.2.1".into(),
+            reference: "refs/tags/v0.2.2".into(),
             repository: "rammses/ipnedir".into(),
         };
         let args = vec![
@@ -239,11 +239,11 @@ mod tests {
             "workflow_dispatch".into(),
             "true".into(),
             "true".into(),
-            "v0.2.1".into(),
+            "v0.2.2".into(),
             dist.0.clone().into(),
         ];
         assert!(command(&root.0, &args, &context).is_err());
-        git(&["tag", "-d", "v0.2.1"]);
+        git(&["tag", "-d", "v0.2.2"]);
         assert!(command(&root.0, &args, &context).is_err());
     }
 }

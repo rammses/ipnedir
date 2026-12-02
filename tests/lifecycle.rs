@@ -27,8 +27,8 @@ fn app_help_version_and_usage_prevent_initialization() {
     for (args, status, expected) in [
         (vec!["--help"], 0, "Usage:"),
         (vec!["-h"], 0, "--offline"),
-        (vec!["--version"], 0, "ipnedir 0.2.1"),
-        (vec!["-V"], 0, "ipnedir 0.2.1"),
+        (vec!["--version"], 0, "ipnedir 0.2.2"),
+        (vec!["-V"], 0, "ipnedir 0.2.2"),
         (vec!["--bad"], 2, "Usage:"),
         (vec!["file"], 2, "Usage:"),
         (vec!["--offline", "--help"], 2, "Usage:"),
@@ -505,7 +505,7 @@ fn run_lazy_child() {
         let printed = String::from_utf8(if expected == 0 { out } else { err }).unwrap();
         let expected_text = match arg {
             "--help" | "--bad" => "Usage:",
-            "--version" => "ipnedir 0.2.1",
+            "--version" => "ipnedir 0.2.2",
             "--offline" => "pub  4  -  -  -",
             _ => "first inventory unavailable",
         };
