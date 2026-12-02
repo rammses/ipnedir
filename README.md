@@ -6,32 +6,26 @@ apart, prints an interface-address report, and exits. Use
 `--watch` for the live Ratatui dashboard. Sampling uses native counters
 without root or packet capture.
 
-## Current status
-
-The current source includes the grouped report and watch dashboard. Historical
-release verification for the one-shot implementation follows. Source
-`c7d613b4743394f04bec5b00e13de45e86452f23`
-passed [four-native candidate run 45640172044](https://github.com/rammses/ipnedir/actions/runs/45640172044),
-including both Macs' independent prefix corroboration, actual archives,
-aggregate checks, and generated formula proof. Linux passed 227 tests per
-architecture; macOS passed 231. These results apply to that source revision,
-not arbitrary future commits. Independent review and implementation acceptance
-are recorded in [build evidence](docs/superpowers/plans/2026-11-24-ipnedir-build-evidence.md).
-The [GitHub releases](https://github.com/rammses/ipnedir/releases) page
-tracks published versions. See the [release runbook](docs/releases.md)
-for the native build and publication gates.
-
-## Usage
-
-Build the local executable with `cargo +1.100.0 build --locked --bin ipnedir`.
-Invoke it by its explicit path until any existing shell alias has been reviewed:
+## Install
 
 ```sh
-./target/debug/ipnedir --offline
-./target/debug/ipnedir --watch --offline
-./target/debug/ipnedir --help
-./target/debug/ipnedir --version
+brew install rammses/tap/ipnedir
 ```
+
+Prebuilt archives are also available in [GitHub Releases](https://github.com/rammses/ipnedir/releases)
+for Apple Silicon and Intel macOS, and ARM64 and x86-64 GNU/Linux.
+
+## Quick start
+
+```sh
+ipnedir                   # Print the interface report and exit
+ipnedir --watch           # Open the live dashboard
+ipnedir --offline         # Print a report using only local data
+```
+
+![One-shot ipnedir terminal report with interfaces grouped by kind, default routes, addresses, RX and TX rates, and public egress rows](res/screenshot-1.png)
+
+## Usage
 
 | Arguments | Behavior |
 | --- | --- |
@@ -86,6 +80,8 @@ ipnedir | awk '$7 ~ /^4/ && $2==4 && !seen[$3]++ {print $3}'
 ```
 
 ## Live dashboard
+
+![Live ipnedir Ratatui dashboard with the interface list on the left, selected interface details and RX and TX history on the right, and keyboard controls below](res/screenshot-2.png)
 
 Use arrow keys or `j`/`k` to select an interface and Tab to switch focus to the
 scrollable details. Page Up, Page Down, Home, and End work in either pane.
@@ -192,15 +188,10 @@ certification of future commits, physical link capacity, every network topology,
 or live public-provider availability. No native sample counter above 2^32 was
 observed; driver speed was unavailable on ARM GNU/Linux and both macOS runners.
 Unsupported values were not manufactured.
-Later candidate runs are separate evidence: source `81ac4cd` passed Task9
-preparation, and corrected source `c7d613b` passed the latest four-native
-archive/aggregate and Mac prefix gates described in the current status.
-Independent review acceptance is recorded separately in the build evidence.
-The workflow has read-only repository permissions, uses no secrets, and retains
-only explicit verification artifacts. Those binaries are CI evidence, not
-published release archives; the workflow does not publish releases or alter a
-tap. Install the version currently published to the tap with
-`brew install rammses/tap/ipnedir`.
+The [v0.2.2 release workflow](https://github.com/rammses/ipnedir/actions/runs/46894087529)
+passed all four native builds, including PTY checks, and verified the published
+archives. The [build evidence](docs/superpowers/plans/2026-11-24-ipnedir-build-evidence.md)
+records earlier native and release-preparation checks.
 
 ## Candidate archives and release controls
 
@@ -232,7 +223,10 @@ or local installation are performed by this project.
 
 ## Development
 
-Rust 1.100.0 is pinned in `rust-toolchain.toml`, including rustfmt and clippy.
+Rust 1.100.0 is pinned in `rust-toolchain.toml`, including rustfmt and Clippy.
+Build with `cargo +1.100.0 build --locked --bin ipnedir` and run
+`./target/debug/ipnedir --offline` to try the local build.
+
 Run `cargo +1.100.0 test --workspace --all-targets --locked`,
 `cargo +1.100.0 fmt --all --check`, and
 `cargo +1.100.0 clippy --workspace --all-targets --locked -- -D warnings`.
