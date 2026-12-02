@@ -238,3 +238,29 @@ mod native {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn linux_ethtool_decodes_modern_and_legacy_medium_without_speed() {
+        let mut modern = [0_u32; 15];
+        modern[0] = 0x4c;
+        modern[2] = u32::from_ne_bytes([0, 3, 0, 0]);
+        modern[3] = u32::from_ne_bytes([0, 0, 0, 1]);
+        let settings = modern_settings(&modern, 1).unwrap();
+        assert_eq!(settings.speed, None);
+        assert_eq!(settings.medium, Some(Medium::Fiber));
+
+        let mut legacy = [0_u32; 11];
+        legacy[0] = 1;
+        legacy[3] = u32::from_ne_bytes([0, 0, 0, 5]);
+        assert_eq!(
+            legacy_settings(&legacy).unwrap().medium,
+            Some(Medium::Copper)
+        );
+        legacy[3] = u32::from_ne_bytes([0, 0, 0, 0xff]);
+        assert_eq!(legacy_settings(&legacy).unwrap().medium, None);
+    }
+}
