@@ -40,55 +40,81 @@ pub(super) fn dump_with(
     io: &mut impl Transport,
     kind: u16,
     payload: &[u8],
-    mut seq: u32,
+    seq: u32,
 ) -> Result<Vec<u8>, CollectError> {
     // rtnetlink.h groups message families in fours: NEW/DEL/GET/SET.
     // This transport only sends GET dumps, never mutation requests.
     if seq == 0 || kind < 18 || kind % 4 != 2 {
         return Err(CollectError("invalid netlink request kind/sequence".into()));
     }
-    let deadline = io.now() + Duration::from_secs(1);
-    let mut total = 0_usize;
-    for attempt in 0..2 {
-        let request = request(kind, payload, seq)?;
-        loop {
-            check_deadline(io.now(), deadline)?;
-            match io.send(&request, deadline) {
-                Ok(()) => break,
-                Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
-                Err(error) => return Err(CollectError(format!("netlink send: {error}"))),
-            }
+    let mut budget = DumpBudget::new(io.now());
+    budget.dump(io, kind, kind - 2, payload, seq)
+}
+
+pub(super) struct DumpBudget {
+    deadline: Instant,
+    total: usize,
+}
+
+impl DumpBudget {
+    pub(super) fn new(now: Instant) -> Self {
+        Self {
+            deadline: now + Duration::from_secs(1),
+            total: 0,
         }
-        let mut output = Vec::new();
-        loop {
-            check_deadline(io.now(), deadline)?;
-            let packet = match io.receive(deadline) {
-                Ok(packet) => packet,
-                Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
-                Err(error) => return Err(CollectError(format!("netlink receive: {error}"))),
-            };
-            check_deadline(io.now(), deadline)?;
-            datagram_capacity(packet.bytes.len())?;
-            total = total
-                .checked_add(packet.bytes.len())
-                .filter(|&n| n <= 16 * 1024 * 1024)
-                .ok_or_else(|| CollectError("netlink dump exceeds 16 MiB".into()))?;
-            let batch = consume(&packet, seq, kind - 2, &mut output)?;
-            check_deadline(io.now(), deadline)?;
-            match batch {
-                Batch::More => {}
-                Batch::Done => return Ok(output),
-                Batch::Interrupted if attempt == 0 => break,
-                Batch::Interrupted => {
-                    return Err(CollectError("netlink dump interrupted twice".into()));
+    }
+
+    pub(super) fn dump(
+        &mut self,
+        io: &mut impl Transport,
+        kind: u16,
+        expected: u16,
+        payload: &[u8],
+        mut seq: u32,
+    ) -> Result<Vec<u8>, CollectError> {
+        let deadline = self.deadline;
+        for attempt in 0..2 {
+            let request = request(kind, payload, seq)?;
+            loop {
+                check_deadline(io.now(), deadline)?;
+                match io.send(&request, deadline) {
+                    Ok(()) => break,
+                    Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                    Err(error) => return Err(CollectError(format!("netlink send: {error}"))),
                 }
             }
+            let mut output = Vec::new();
+            loop {
+                check_deadline(io.now(), deadline)?;
+                let packet = match io.receive(deadline) {
+                    Ok(packet) => packet,
+                    Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                    Err(error) => return Err(CollectError(format!("netlink receive: {error}"))),
+                };
+                check_deadline(io.now(), deadline)?;
+                datagram_capacity(packet.bytes.len())?;
+                self.total = self
+                    .total
+                    .checked_add(packet.bytes.len())
+                    .filter(|&n| n <= 16 * 1024 * 1024)
+                    .ok_or_else(|| CollectError("netlink dump exceeds 16 MiB".into()))?;
+                let batch = consume(&packet, seq, expected, &mut output)?;
+                check_deadline(io.now(), deadline)?;
+                match batch {
+                    Batch::More => {}
+                    Batch::Done => return Ok(output),
+                    Batch::Interrupted if attempt == 0 => break,
+                    Batch::Interrupted => {
+                        return Err(CollectError("netlink dump interrupted twice".into()));
+                    }
+                }
+            }
+            // A retry uses a fresh socket/sequence, discards partial data, and keeps
+            // both the original deadline and the whole-operation allocation cap.
+            seq = seq.wrapping_add(1).max(1);
         }
-        // A retry uses a fresh socket/sequence, discards partial data, and keeps
-        // both the original deadline and the whole-operation allocation cap.
-        seq = seq.wrapping_add(1).max(1);
+        Err(CollectError("netlink dump incomplete".into()))
     }
-    Err(CollectError("netlink dump incomplete".into()))
 }
 
 fn check_deadline(now: Instant, deadline: Instant) -> Result<(), CollectError> {
@@ -278,10 +304,14 @@ pub(super) mod native {
 
     impl RouteSocket {
         pub(crate) fn open() -> io::Result<Self> {
+            Self::open_protocol(libc::NETLINK_ROUTE)
+        }
+
+        fn open_protocol(protocol: libc::c_int) -> io::Result<Self> {
             let fd = super::super::owned_socket(
                 libc::AF_NETLINK,
                 libc::SOCK_RAW | libc::SOCK_NONBLOCK,
-                libc::NETLINK_ROUTE,
+                protocol,
             )?;
             // SAFETY: sockaddr_nl has integer fields/padding only; zero
             // initializes pid/groups/pad, requesting a fresh unicast port.
@@ -304,8 +334,18 @@ pub(super) mod native {
     }
 
     #[derive(Default)]
-    pub(super) struct RouteTransport {
+    pub(in crate::platform::linux) struct RouteTransport {
         socket: Option<RouteSocket>,
+        generic: bool,
+    }
+
+    impl RouteTransport {
+        pub(in crate::platform::linux) fn generic() -> Self {
+            Self {
+                socket: None,
+                generic: true,
+            }
+        }
     }
 
     fn wait(fd: &OwnedFd, events: i16, deadline: Instant) -> io::Result<()> {
@@ -386,7 +426,11 @@ pub(super) mod native {
             // The calling thread owns a fresh bound socket on EACH attempt.
             // Close any interrupted-dump socket before constructing its replacement.
             self.socket.take();
-            self.socket = Some(RouteSocket::open()?);
+            self.socket = Some(if self.generic {
+                RouteSocket::open_protocol(libc::NETLINK_GENERIC)?
+            } else {
+                RouteSocket::open()?
+            });
             let fd = &self.socket.as_ref().expect("new socket").fd;
             // SAFETY: sockaddr_nl is integer POD; kernel destination pid/groups0.
             let mut kernel: libc::sockaddr_nl = unsafe { mem::zeroed() };

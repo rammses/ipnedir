@@ -2,9 +2,18 @@ use std::ffi::OsString;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Action {
+    Watch { offline: bool },
     Help,
     Version,
-    Run { offline: bool },
+    Run { offline: bool, format: Format },
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum Format {
+    #[default]
+    Auto,
+    Plain,
+    Pretty,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -12,12 +21,36 @@ pub struct UsageError(pub String);
 
 pub fn parse(args: &[OsString]) -> Result<Action, UsageError> {
     let mut action = None;
+    let mut offline = false;
+    let mut watch = false;
+    let mut format = Format::Auto;
     for arg in args {
         let next = match arg
             .to_str()
             .ok_or_else(|| UsageError("arguments must be UTF-8".into()))?
         {
-            "--offline" => Action::Run { offline: true },
+            "--offline" => {
+                offline = true;
+                continue;
+            }
+            "--watch" => {
+                watch = true;
+                continue;
+            }
+            option @ ("--plain" | "--pretty") => {
+                let next = if option == "--plain" {
+                    Format::Plain
+                } else {
+                    Format::Pretty
+                };
+                if format != Format::Auto && format != next {
+                    return Err(UsageError(
+                        "--plain and --pretty are mutually exclusive".into(),
+                    ));
+                }
+                format = next;
+                continue;
+            }
             "--help" | "-h" => Action::Help,
             "--version" | "-V" => Action::Version,
             _ => return Err(UsageError("unknown option or positional argument".into())),
@@ -29,17 +62,33 @@ pub fn parse(args: &[OsString]) -> Result<Action, UsageError> {
         }
         action = Some(next);
     }
-    Ok(action.unwrap_or(Action::Run { offline: false }))
+    match action {
+        Some(_) if offline || watch || format != Format::Auto => Err(UsageError(
+            "distinct action modes cannot be combined".into(),
+        )),
+        Some(action) => Ok(action),
+        None if watch && format != Format::Auto => Err(UsageError(
+            "output format flags apply to the one-shot report".into(),
+        )),
+        None if watch => Ok(Action::Watch { offline }),
+        None => Ok(Action::Run { offline, format }),
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{Action, parse};
+    use super::{Action, Format, parse};
     use std::ffi::OsString;
 
     #[test]
     fn cli_defaults_public_and_rejects_positional() {
-        assert_eq!(parse(&[]).unwrap(), Action::Run { offline: false });
+        assert_eq!(
+            parse(&[]).unwrap(),
+            Action::Run {
+                offline: false,
+                format: Format::Auto
+            }
+        );
         assert!(parse(&[OsString::from("eth0")]).is_err());
     }
 
@@ -47,7 +96,13 @@ mod tests {
     fn cli_offline_can_be_repeated() {
         for args in [vec!["--offline"], vec!["--offline", "--offline"]] {
             let args: Vec<OsString> = args.into_iter().map(OsString::from).collect();
-            assert_eq!(parse(&args).unwrap(), Action::Run { offline: true });
+            assert_eq!(
+                parse(&args).unwrap(),
+                Action::Run {
+                    offline: true,
+                    format: Format::Auto
+                }
+            );
         }
     }
 
@@ -89,7 +144,6 @@ mod tests {
             "-o",
             "-v",
             "-hV",
-            "--watch",
             "--json",
             "--interval=2",
             "--offline=true",

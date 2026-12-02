@@ -235,7 +235,7 @@ fn cli_process_version_uses_package_version_without_ansi_or_errors() {
     for arg in ["--version", "-V"] {
         let output = invoke(&[arg]);
         assert_eq!(output.status.code(), Some(0));
-        assert_eq!(output.stdout, b"ipnedir 0.1.0\n");
+        assert_eq!(output.stdout, b"ipnedir 0.2.0\n");
         assert!(output.stderr.is_empty());
     }
 }
@@ -246,6 +246,9 @@ fn cli_process_bad_usage_is_stderr_and_two() {
         vec!["--unknown"],
         vec!["positional"],
         vec!["--offline", "--help"],
+        vec!["--plain", "--pretty"],
+        vec!["--pretty", "--plain"],
+        vec!["--watch", "--pretty"],
     ] {
         let output = invoke(&args);
         assert_eq!(output.status.code(), Some(2));
@@ -264,11 +267,30 @@ fn cli_process_offline_has_real_local_report_and_disabled_public_results() {
     assert!(output.stderr.is_empty());
     assert!(!output.stdout.contains(&0x1b));
     let report = String::from_utf8(output.stdout).unwrap();
-    assert!(report.contains("Interfaces"));
-    // Native inventory may legitimately be empty, but never silently so.
-    assert!(report.contains("RX:") || report.contains("No interfaces found"));
-    assert!(report.contains("Public egress (icanhazip)"));
-    assert_eq!(report.matches("disabled (--offline)").count(), 2);
+    assert!(report.starts_with("# KIND  AF  IFACE"));
+    let rows: Vec<Vec<_>> = report
+        .lines()
+        .skip(1)
+        .map(|line| line.split_whitespace().collect())
+        .collect();
+    assert!(rows.iter().all(|row| row.len() == 12));
+    assert_eq!(rows[rows.len() - 2][..5], ["pub", "4", "-", "-", "-"]);
+    assert_eq!(rows[rows.len() - 1][..5], ["pub", "6", "-", "-", "-"]);
+}
+
+#[test]
+fn cli_process_forced_pretty_preserves_layout_on_a_pipe_without_color() {
+    let output = binary()
+        .args(["--offline", "--pretty"])
+        .env("NO_COLOR", "")
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    assert!(!output.stdout.contains(&0x1b));
+    let text = String::from_utf8(output.stdout).unwrap();
+    assert!(text.starts_with("KIND"));
+    assert!(text.lines().nth(1).unwrap().starts_with('─'));
+    assert!(text.lines().all(|line| line == line.trim_end()));
 }
 
 #[test]

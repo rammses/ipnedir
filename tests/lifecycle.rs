@@ -16,7 +16,7 @@ use ipnedir::{
     app,
     model::*,
     public::{LookupFn, PublicWorkers},
-    render::Style,
+    report::Output,
 };
 use support::{FailureWriter, Phase, Rig};
 
@@ -27,8 +27,8 @@ fn app_help_version_and_usage_prevent_initialization() {
     for (args, status, expected) in [
         (vec!["--help"], 0, "Usage:"),
         (vec!["-h"], 0, "--offline"),
-        (vec!["--version"], 0, "ipnedir 0.1.0"),
-        (vec!["-V"], 0, "ipnedir 0.1.0"),
+        (vec!["--version"], 0, "ipnedir 0.2.0"),
+        (vec!["-V"], 0, "ipnedir 0.2.0"),
         (vec!["--bad"], 2, "Usage:"),
         (vec!["file"], 2, "Usage:"),
         (vec!["--offline", "--help"], 2, "Usage:"),
@@ -73,7 +73,7 @@ fn app_non_utf8_usage_does_not_initialize_or_echo_raw_bytes() {
         || panic!("collector initialized"),
         || panic!("public initialized"),
         &mut clock,
-        Style { color: false },
+        Output::default(),
         &mut out,
         &mut err,
     );
@@ -90,10 +90,13 @@ fn app_offline_samples_once_without_public_factory() {
     assert_eq!(rig.run(&["--offline"], &mut out, &mut err), 0);
     let text = String::from_utf8(out).unwrap();
     assert!(text.contains("eth-test"));
-    assert!(text.contains("192.0.2.2/24"));
-    assert!(text.contains("RX: 1.0 Mbit/s"));
-    assert!(text.contains("TX: 0.0 bit/s"));
-    assert_eq!(text.matches("disabled (--offline)").count(), 2);
+    assert!(text.contains("192.0.2.2  24"));
+    assert!(text.contains("1000000  0"));
+    assert!(
+        text.ends_with(
+            "pub  4  -  -  -  -  -  -  -  -  -  -\npub  6  -  -  -  -  -  -  -  -  -  -\n"
+        )
+    );
     assert!(err.is_empty());
     assert_eq!(rig.clock.sleeps, [Duration::from_secs(1)]);
     assert_eq!(
@@ -203,16 +206,7 @@ fn app_optional_defaults_failure_preserves_inventory_and_addresses() {
     let (mut out, mut err) = (Vec::new(), Vec::new());
     assert_eq!(rig.run(&["--offline"], &mut out, &mut err), 0);
     let text = String::from_utf8(out).unwrap();
-    for expected in [
-        "eth-test",
-        "192.0.2.2/24",
-        "fe80::1%7/64",
-        "* default IPv6",
-        "unavailable",
-        "incomplete",
-        "route\\x1b query failed",
-        "partial\\x0aroute dump",
-    ] {
+    for expected in ["eth-test", "192.0.2.2  24  6?", "fe80::1%7  64  6?"] {
         assert!(text.contains(expected), "missing {expected}: {text}");
     }
     assert!(!text.contains('\x1b'));
@@ -395,7 +389,7 @@ fn run_blocked_child(case: &str) {
         },
         || PublicWorkers::new(lookup),
         &mut app::SystemClock,
-        Style { color: false },
+        Output::default(),
         &mut out,
         &mut err,
     );
@@ -428,14 +422,13 @@ fn run_blocked_child(case: &str) {
         assert!(err.is_empty());
         let report = String::from_utf8(out.attempted.clone()).unwrap();
         assert!(report.len() < 4096);
-        for expected in [
-            "eth-test",
-            "192.0.2.2/24",
-            "RX: 1.0 Mbit/s",
-            "IPv4: unavailable",
-            "IPv6: unavailable",
-        ] {
-            assert!(report.contains(expected), "missing {expected}");
+        assert!(report.starts_with("# KIND  AF  IFACE"));
+        if case != "pipe-write" {
+            assert!(report.contains("eth-test"));
+            assert!(report.contains("192.0.2.2  24"));
+            assert!(report.contains("1000000  0"));
+            assert!(report.contains("pub  4  -  -  -"));
+            assert!(report.contains("pub  6  -  -  -"));
         }
         match case {
             "pipe-write" => {
@@ -499,7 +492,7 @@ fn run_lazy_child() {
                 PublicWorkers::new(blocked_dns)
             },
             &mut rig.clock,
-            Style { color: false },
+            Output::default(),
             &mut out,
             &mut err,
         );
@@ -512,8 +505,8 @@ fn run_lazy_child() {
         let printed = String::from_utf8(if expected == 0 { out } else { err }).unwrap();
         let expected_text = match arg {
             "--help" | "--bad" => "Usage:",
-            "--version" => "ipnedir 0.1.0",
-            "--offline" => "disabled (--offline)",
+            "--version" => "ipnedir 0.2.0",
+            "--offline" => "pub  4  -  -  -",
             _ => "first inventory unavailable",
         };
         assert!(printed.contains(expected_text));
@@ -584,16 +577,15 @@ fn assert_lifecycle_child(case: &str) {
         if case == "second-error" {
             assert!(stdout.contains("status=1"));
         } else {
-            for expected in [
-                "eth-test",
-                "IPv4: unavailable",
-                "IPv6: unavailable",
-                "status=0",
-            ] {
-                assert!(
-                    stdout.contains(expected),
-                    "{case}: missing {expected}: {stdout}"
-                );
+            assert!(stdout.contains("# KIND  AF  IFACE"));
+            assert!(stdout.contains("status=0"));
+            if case != "pipe-write" {
+                for expected in ["eth-test", "pub  4  -  -  -", "pub  6  -  -  -"] {
+                    assert!(
+                        stdout.contains(expected),
+                        "{case}: missing {expected}: {stdout}"
+                    );
+                }
             }
         }
     }

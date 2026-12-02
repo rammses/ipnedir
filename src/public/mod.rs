@@ -63,35 +63,44 @@ impl PublicSource for PublicWorkers {
     }
 
     fn take_ready(&mut self, cutoff: Instant) -> PublicReport {
-        let mut report = PublicReport {
-            v4: PublicValue::Unavailable,
-            v6: PublicValue::Unavailable,
+        let [v4, v6] = self.take_observations(cutoff);
+        let value = |item: Option<Observation>| {
+            item.map_or(PublicValue::Unavailable, |o| PublicValue::Ready(o.ip))
         };
-        let (mut seen_v4, mut seen_v6) = (false, false);
+        PublicReport {
+            v4: value(v4),
+            v6: value(v6),
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct Observation {
+    pub ip: IpAddr,
+    pub at: Instant,
+}
+
+impl PublicWorkers {
+    pub(crate) fn take_observations(&mut self, cutoff: Instant) -> [Option<Observation>; 2] {
+        let mut result = [None; 2];
+        let mut seen = [false; 2];
         for _ in 0..2 {
             let Ok(completion) = self.receiver.try_recv() else {
                 break;
             };
-            let (seen, slot) = match completion.family {
-                Family::V4 => (&mut seen_v4, &mut report.v4),
-                Family::V6 => (&mut seen_v6, &mut report.v6),
-            };
-            // Each worker sends once. Never let duplicate-family data replace its first result.
-            if *seen {
+            let index = usize::from(completion.family == Family::V6);
+            if std::mem::replace(&mut seen[index], true) || completion.completed_at > cutoff {
                 continue;
             }
-            *seen = true;
-            if completion.completed_at > cutoff {
-                continue;
-            }
-            if let Some(ip) = completion.value.filter(|ip| match completion.family {
-                Family::V4 => ip.is_ipv4(),
-                Family::V6 => ip.is_ipv6(),
-            }) {
-                *slot = PublicValue::Ready(ip);
-            }
+            result[index] = completion
+                .value
+                .filter(|ip| ip.is_ipv6() == (index == 1))
+                .map(|ip| Observation {
+                    ip,
+                    at: completion.completed_at,
+                });
         }
-        report
+        result
     }
 }
 

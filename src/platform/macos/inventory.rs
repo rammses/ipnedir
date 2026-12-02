@@ -3,6 +3,7 @@ use std::{collections::BTreeMap, time::Instant};
 use crate::model::{CollectError, Counters, Interface, InterfaceId, Snapshot};
 
 use super::{media, wire};
+use crate::presentation::{Group, LinkKind, Medium};
 
 pub(super) struct Entry {
     pub name: Vec<u8>,
@@ -25,6 +26,7 @@ pub(super) fn assemble(entries: &[Entry]) -> Result<Snapshot, CollectError> {
     let mut indices = BTreeMap::new();
     let mut names = BTreeMap::new();
     let mut flags = BTreeMap::new();
+    let mut link_types = BTreeMap::<u32, Option<u8>>::new();
     for entry in entries {
         if entry.index == 0 || !wire::valid_name(&entry.name) {
             return Err(CollectError("invalid Darwin inventory identity".into()));
@@ -53,6 +55,16 @@ pub(super) fn assemble(entries: &[Entry]) -> Result<Snapshot, CollectError> {
             addresses: vec![],
             link_address: None,
             mtu: None,
+            kind: if entry.flags & 8 != 0 {
+                LinkKind {
+                    group: Group::Loopback,
+                    subtype: None,
+                    source: Some("Darwin interface flags"),
+                    reported_medium: None,
+                }
+            } else {
+                Default::default()
+            },
             speed_bps: None,
             counters: None,
         });
@@ -61,6 +73,14 @@ pub(super) fn assemble(entries: &[Entry]) -> Result<Snapshot, CollectError> {
                 let link = wire::link(bytes, &entry.name)?;
                 if link.index != entry.index {
                     return Err(CollectError("Darwin link/index identity mismatch".into()));
+                }
+                let observed = link_types.entry(entry.index).or_insert(Some(link.kind));
+                if *observed != Some(link.kind) {
+                    *observed = None;
+                }
+                if entry.flags & 8 == 0 {
+                    interface.kind.group = observed.map_or(Group::Unknown, darwin_group);
+                    interface.kind.source = observed.map(|_| "Darwin AF_LINK");
                 }
                 if let Some(address) = link.address {
                     if interface
@@ -109,6 +129,23 @@ pub(super) fn enrich(interface: &mut Interface, admin_up: bool, observation: Obs
         interface.state = media::state(admin_up, Some(status));
         if admin_up {
             interface.speed_bps = media::speed(active, status);
+            if status & 1 != 0 {
+                match active & 0xe0 {
+                    0x80 if matches!(interface.kind.group, Group::Unknown | Group::Ethernet) => {
+                        interface.kind.group = Group::Wireless;
+                        interface.kind.source = Some("Darwin ifmedia");
+                    }
+                    0x20 => {
+                        interface.kind.reported_medium = match active & 0x000f001f {
+                            7 | 11 | 13 | 14 | 18 | 19 | 0x10000 | 0x1001b => Some(Medium::Fiber),
+                            3 | 6 | 16 | 21 | 22 | 23 | 0x10001 => Some(Medium::Copper),
+                            _ => None,
+                        }
+                        .map(|medium| (medium, "Darwin ifmedia"));
+                    }
+                    _ => {}
+                }
+            }
         }
     }
 }
@@ -155,6 +192,7 @@ pub(super) mod native {
         // This socket is for local read-only media ioctls, never traffic.
         // Failure loses optional media data, not the mandatory inventory.
         let socket = media_socket();
+        let semantic = super::super::system_configuration::enumerate();
         for interface in &mut snapshot.interfaces {
             // Assembly has applied only IFF_UP, with no inferred carrier.
             let admin_up = interface.state != State::Down;
@@ -175,6 +213,25 @@ pub(super) mod native {
                 None
             };
             let after = identity(interface.id.index);
+            if matches
+                && after.as_ref() == Some(&interface.id)
+                && let Some(group) = semantic.get(&interface.id.name)
+            {
+                match group {
+                    None if interface.kind.group != Group::Loopback => {
+                        interface.kind.group = Group::Unknown;
+                        interface.kind.source = None;
+                    }
+                    Some(group)
+                        if *group != Group::Unknown
+                            && matches!(interface.kind.group, Group::Unknown | Group::Ethernet) =>
+                    {
+                        interface.kind.group = *group;
+                        interface.kind.source = Some("Darwin SystemConfiguration");
+                    }
+                    _ => {}
+                }
+            }
             enrich(
                 interface,
                 admin_up,
@@ -322,5 +379,15 @@ pub(super) mod native {
         }
         // SAFETY: a successful socket call transfers one unique descriptor.
         Some(unsafe { OwnedFd::from_raw_fd(raw) })
+    }
+}
+
+fn darwin_group(kind: u8) -> Group {
+    match kind {
+        6 => Group::Ethernet,
+        24 => Group::Loopback,
+        55 | 57 => Group::Tunnel,
+        53 | 135 | 136 | 209 => Group::Virtual,
+        _ => Group::Unknown,
     }
 }

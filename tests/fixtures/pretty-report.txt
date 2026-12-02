@@ -1,0 +1,16 @@
+KIND  AF  IFACE     STATE  ADDRESS        PREFIX  DEFAULT          RX         TX       SPEED   MTU  MAC
+─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+vpn    6  vpn0      up     2001:db8::8        64  6                 -          -           -  1500  -
+
+eth    4  網0       up     192.0.2.10         24  4?       1.0 Mbit/s  0.0 bit/s  1.0 Gbit/s  1500  02:00:00:00:00:04
+eth    4  網0       up     192.0.2.20         24  4?       1.0 Mbit/s  0.0 bit/s  1.0 Gbit/s  1500  02:00:00:00:00:04
+eth    6  網0       up     fe80::1%網0        64  4?       1.0 Mbit/s  0.0 bit/s  1.0 Gbit/s  1500  02:00:00:00:00:04
+eth    -  eth1      up     -                   -  ?                 -          -           -  1500  -
+
+wifi   4  wi\x20fi  up     198.51.100.10      24  ?                 -          -           -  1500  -
+
+pub    4  -         -      203.0.113.25        -  -                 -          -           -     -  -
+pub    6  -         -      -                   -  -                 -          -           -     -  -
+
+DEFAULT  4/6 = known default-route membership; ? = uncertain; - = absent
+RX/TX  ~1 s snapshot rates; SPEED  driver-reported link capacity; - = unavailable

@@ -1,4 +1,4 @@
-use crate::model::InterfaceId;
+use crate::{model::InterfaceId, presentation::Medium};
 use std::io;
 
 pub(super) trait Access {
@@ -30,7 +30,21 @@ fn mbps_to_bps(speed: u32) -> Option<u64> {
     u64::from(speed).checked_mul(1_000_000)
 }
 
-pub(super) fn modern_speed(words: &[u32], nwords: usize) -> Option<u64> {
+#[derive(Default)]
+pub(super) struct Settings {
+    pub speed: Option<u64>,
+    pub medium: Option<Medium>,
+}
+
+fn reported_port(port: u8) -> Option<Medium> {
+    match port {
+        0 | 5 => Some(Medium::Copper),
+        3 => Some(Medium::Fiber),
+        _ => None,
+    }
+}
+
+fn modern_settings(words: &[u32], nwords: usize) -> Option<Settings> {
     if !(1..=127).contains(&nwords) || words.len() != 12 + 3 * nwords || words[0] != 0x4c {
         return None;
     }
@@ -38,10 +52,23 @@ pub(super) fn modern_speed(words: &[u32], nwords: usize) -> Option<u64> {
     if returned <= 0 || returned as usize != nwords {
         return None;
     }
-    mbps_to_bps(words[1])
+    Some(Settings {
+        speed: mbps_to_bps(words[1]),
+        medium: reported_port(words[2].to_ne_bytes()[1]),
+    })
 }
 
+#[cfg(test)]
+pub(super) fn modern_speed(words: &[u32], nwords: usize) -> Option<u64> {
+    modern_settings(words, nwords)?.speed
+}
+
+#[cfg(test)]
 pub(super) fn legacy_speed(words: &[u32]) -> Option<u64> {
+    legacy_settings(words)?.speed
+}
+
+fn legacy_settings(words: &[u32]) -> Option<Settings> {
     // ethtool_cmd44 bytes: low16 speed at12, high16 at28 (not adjacent).
     if words.len() != 11 || words[0] != 1 {
         return None;
@@ -49,20 +76,20 @@ pub(super) fn legacy_speed(words: &[u32]) -> Option<u64> {
     let low = u16::from_ne_bytes(words[3].to_ne_bytes()[..2].try_into().ok()?);
     let high = u16::from_ne_bytes(words[7].to_ne_bytes()[..2].try_into().ok()?);
     let speed = u32::from(low) | (u32::from(high) << 16);
-    if speed == 65_535 {
-        return None;
-    } // legacy SPEED_UNKNOWN16
-    mbps_to_bps(speed)
+    Some(Settings {
+        speed: (speed != 65_535).then(|| mbps_to_bps(speed)).flatten(),
+        medium: reported_port(words[3].to_ne_bytes()[3]),
+    })
 }
 
-fn query_legacy(io: &mut impl Access, name: &[u8]) -> Option<u64> {
+fn query_legacy(io: &mut impl Access, name: &[u8]) -> Option<Settings> {
     let mut words = [0_u32; 11];
     words[0] = 1; // ETHTOOL_GSET; NEVER ETHTOOL_SSET.
     io.query(name, &mut words).ok()?;
-    legacy_speed(&words)
+    legacy_settings(&words)
 }
 
-fn query_speed(io: &mut impl Access, name: &[u8]) -> Option<u64> {
+fn query_settings(io: &mut impl Access, name: &[u8]) -> Option<Settings> {
     let mut probe = [0_u32; 12];
     probe[0] = 0x4c; // ETHTOOL_GLINKSETTINGS, nwords0 handshake
     if io.query(name, &mut probe).is_err() {
@@ -80,10 +107,15 @@ fn query_speed(io: &mut impl Access, name: &[u8]) -> Option<u64> {
     if io.query(name, &mut words).is_err() {
         return query_legacy(io, name);
     }
-    modern_speed(&words, nwords)
+    modern_settings(&words, nwords)
 }
 
+#[cfg(test)]
 pub(super) fn speed_with(io: &mut impl Access, id: &InterfaceId) -> Option<u64> {
+    settings_with(io, id)?.speed
+}
+
+fn settings_with(io: &mut impl Access, id: &InterfaceId) -> Option<Settings> {
     if id.index == 0
         || id.index > i32::MAX as u32
         || id.name.is_empty()
@@ -95,19 +127,19 @@ pub(super) fn speed_with(io: &mut impl Access, id: &InterfaceId) -> Option<u64> 
     if io.identity(&id.name).ok()? != *id {
         return None;
     }
-    let speed = query_speed(io, &id.name);
+    let settings = query_settings(io, &id.name);
     if io.identity(&id.name).ok()? != *id {
         return None;
     }
     // Even on a down interface a positive value is a DRIVER report. It is
     // deliberately not filtered or presented here as a negotiated live speed.
-    speed
+    Some(settings.unwrap_or_default())
 }
 
 #[cfg(target_os = "linux")]
-pub(super) fn speed(id: &InterfaceId) -> Option<u64> {
+pub(super) fn settings(id: &InterfaceId) -> Option<Settings> {
     let fd = super::owned_socket(libc::AF_INET, libc::SOCK_DGRAM, 0).ok()?;
-    speed_with(&mut native::NativeAccess { fd }, id)
+    settings_with(&mut native::NativeAccess { fd }, id)
 }
 
 #[cfg(target_os = "linux")]

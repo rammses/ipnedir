@@ -3,6 +3,8 @@
 mod inventory;
 mod media;
 mod routes;
+#[cfg(target_os = "macos")]
+mod system_configuration;
 mod wire;
 
 /// Copy a read-only native inventory and best-effort IFMIB/media observations.

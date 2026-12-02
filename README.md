@@ -1,25 +1,25 @@
 # ipnedir
 
-`ipnedir` is a one-shot native network-interface and traffic report for macOS
-and GNU/Linux. It takes two local snapshots about one second apart, prints one
-report, and exits. No root, packet capture, shell-outs, or generated traffic is
-needed to measure the counter deltas.
+`ipnedir` is a native network-interface and traffic monitor for macOS and
+GNU/Linux. The default command takes two local snapshots about one second
+apart, prints an interface-address report, and exits. Use
+`--watch` for the live Ratatui dashboard. Sampling uses native counters
+without root or packet capture.
 
 ## Current status
 
-The CLI, native collectors, optional public lookup workers, and report are
-implemented. The corrected source `c7d613b4743394f04bec5b00e13de45e86452f23`
+The current source includes the grouped report and watch dashboard. Historical
+release verification for the one-shot implementation follows. Source
+`c7d613b4743394f04bec5b00e13de45e86452f23`
 passed [four-native candidate run 45640172044](https://github.com/rammses/ipnedir/actions/runs/45640172044),
 including both Macs' independent prefix corroboration, actual archives,
 aggregate checks, and generated formula proof. Linux passed 227 tests per
 architecture; macOS passed 231. These results apply to that source revision,
 not arbitrary future commits. Independent review and implementation acceptance
 are recorded in [build evidence](docs/superpowers/plans/2026-11-24-ipnedir-build-evidence.md).
-No release archives or Homebrew/tap packages have been published; there is no
-published install promised here.
-Archive/formula generation and a fail-closed release workflow are prepared;
-release-owner publication and Homebrew operations remain unperformed.
-See [release preparation and the owner runbook](docs/releases.md).
+The [GitHub releases](https://github.com/rammses/ipnedir/releases) page
+tracks published versions. See the [release runbook](docs/releases.md)
+for the native build and publication gates.
 
 ## Usage
 
@@ -28,6 +28,7 @@ Invoke it by its explicit path until any existing shell alias has been reviewed:
 
 ```sh
 ./target/debug/ipnedir --offline
+./target/debug/ipnedir --watch --offline
 ./target/debug/ipnedir --help
 ./target/debug/ipnedir --version
 ```
@@ -35,7 +36,11 @@ Invoke it by its explicit path until any existing shell alias has been reviewed:
 | Arguments | Behavior |
 | --- | --- |
 | No arguments | Local sample plus concurrent public IPv4/IPv6 HTTPS attempts. |
-| `--offline` | Same local report, no workers, DNS, or HTTP; public results say `disabled (--offline)`. |
+| `--offline` | Collect only local data. The public address cells show `-`. |
+| `--plain` | Force the 12-field one-shot format. |
+| `--pretty` | Force the aligned one-shot format, including when redirected. |
+| `--watch` | Live dashboard with startup public IPv4/IPv6 lookup. |
+| `--watch --offline` | Live dashboard with local data only. |
 | `--help`, `-h` | Usage/privacy note, with no collector or network initialization. |
 | `--version`, `-V` | Version only, with no collector or network initialization. |
 
@@ -43,38 +48,64 @@ Unknown options, positional arguments, and combinations of distinct modes are
 usage errors (exit **2**, stderr). Exit **1** means mandatory local inventory
 failure or a non-BrokenPipe output error. Optional unavailable data is exit **0**.
 An early-closed stdout pipe exits quietly with **0**, including failure at flush.
-There are no watch, JSON, filtering, configuration, or custom-interval modes.
+Watch requires terminal stdin and stdout and rejects `TERM=dumb`. An external
+SIGINT exits with **130** and SIGTERM with **143**.
 
 ## Reading the report
 
-Interfaces are ordered by index then raw name. Down/no-IP interfaces remain
-visible, with conservative `UP`, `DOWN`, or `UNKNOWN` badges. Every assigned
-IPv4/IPv6 address is shown with its CIDR prefix; scoped IPv6 addresses keep their
-zone/interface identifier. Invalid or missing masks say `prefix unavailable`
-rather than inventing `/0`. A successful empty inventory is explicitly reported.
+The one-shot report uses pretty output on terminal stdout and plain output
+when piped or redirected. Use `--plain` or `--pretty` to override this
+selection. `NO_COLOR` (including an empty value) disables ANSI styling.
 
-`* default IPv4` and `* default IPv6` denote configured default-route membership,
-not a route-selection prediction. All usable configured memberships may be
-marked; incomplete/unavailable route coverage is disclosed. Policy routing,
-VPNs, and the destination can affect actual egress.
+```text
+# KIND  AF  IFACE  STATE  ADDRESS  PREFIX  DEFAULT  RX  TX  SPEED  MTU  MAC
+```
 
-Link address, MTU, RX, TX, and **Link speed (driver)** are separate fields. Driver
-speed is nominal metadata, not measured throughput. Unknown/unsupported native
-metadata remains `unavailable`, not zero or a guessed capacity. Virtual/tunnel
-interfaces commonly lack speed or a meaningful link address. Linux collection
-uses namespace-local native sockets, not sysfs-derived interface fields; local
-data describes this process's network environment/namespace.
+Each assigned address has one row. Interfaces without an address have one
+row with `-` in the address fields. Rows for the same interface stay
+together. The base kind order is `wifi`, `vpn`, `eth`, `virt`, `lo`, and
+`unknown`. Kinds with known default-route interfaces come first, with
+default-route interfaces first within each kind. The public IPv4 and IPv6
+rows (`pub`) always come last.
 
-Rates and driver speed use decimal **bit/s, Kbit/s, Mbit/s, Gbit/s**, base 1000,
-with one decimal place. `0.0 bit/s` is a valid unchanged counter; `unavailable`
-is not zero. Color affects only badges on terminal stdout, never pipes/files;
-any `NO_COLOR` presence (even empty) or `TERM=dumb` disables it. No special font
-is needed. Untrusted names/diagnostics escape control characters and invalid
-UTF-8 bytes, preserving readable ordinary UTF-8 without terminal control effects.
+`DEFAULT` records route membership by family (`4`, `6`, or `46`). A `?`
+marks uncertainty when route coverage is incomplete, and `-` means no
+known or uncertain membership. Policy routing and destination can affect
+actual egress.
+
+Plain rows contain exactly 12 whitespace-free fields separated by two
+spaces. RX and TX are rounded whole bits per second, SPEED is the driver
+report in integer bits per second, and MTU is in bytes. Pretty output
+uses decimal rate units and aligns columns in terminal display cells.
+Both use `-` for missing values and preserve IPv6 scope identifiers.
+Names containing whitespace, control characters, or invalid UTF-8 use
+byte escapes.
+
+```sh
+ipnedir | awk '$7 ~ /^4/ && $2==4 && !seen[$3]++ {print $3}'
+```
+
+## Live dashboard
+
+Use arrow keys or `j`/`k` to select an interface and Tab to switch focus to the
+scrollable details. Page Up, Page Down, Home, and End work in either pane.
+Space pauses the displayed sample while collection continues. Press `?`
+for help and `q` or Ctrl+C to quit. Escape closes help first and otherwise
+quits.
+
+Watch draws details beside the table at 120 columns or wider. At 80–119
+columns it places details below the table. A smaller viewport or fewer than
+24 rows shows a resize hint. Watch honors `NO_COLOR`.
+
+RX and TX plots show up to 60 seconds of observations, with gaps for
+unavailable data. History is bounded to 512 interfaces and the table keeps
+the full inventory. A collection failure marks the last good frame stale.
+Watch restores terminal settings on normal exit and handled termination.
+SIGKILL prevents cleanup.
 
 ## Privacy and public lookup availability
 
-**Default mode makes external requests.** One application lookup per family
+**Both modes make external requests unless offline.** One application lookup per family
 contacts the fixed endpoints `https://ipv4.icanhazip.com/` and
 `https://ipv6.icanhazip.com/`. The service sees the respective egress IP; normal
 system DNS resolution can also occur. Use **`--offline`** to prevent application
@@ -89,7 +120,7 @@ application retries, cookies, or compression. Only HTTP 200 with at most 128
 body bytes containing exactly one valid address of the expected family is
 accepted. Raw server content is never included in reports or diagnostics.
 
-Both lookups run independently during local sampling. Only already-queued,
+In the one-shot report, both lookups run independently during sampling. Only already-queued,
 validated results completed by the post-second-snapshot cutoff are eligible.
 There is no public-network grace period or join, including on inventory/output
 errors. DNS/connect/TLS/body failures and unfinished results say `unavailable`.
@@ -97,6 +128,11 @@ The process abandons outstanding read-only workers on exit; this does not mean
 it interrupts native calls or runs their destructors. Local collection and a
 blocked output consumer can still take time: this is **no added dependency on
 public-network completion**, not an absolute wall-clock performance guarantee.
+
+Watch starts one lookup per family after the first local frame and accepts
+eligible completions for three seconds. It shows the age of each last
+observed address and flags changes to known default-route membership.
+Restart watch to refresh the public addresses.
 
 ## Snapshot limitation
 
@@ -163,9 +199,8 @@ Independent review acceptance is recorded separately in the build evidence.
 The workflow has read-only repository permissions, uses no secrets, and retains
 only explicit verification artifacts. Those binaries are CI evidence, not
 published release archives; the workflow does not publish releases or alter a
-tap. Any eventual
-`brew install rammses/tap/ipnedir` requires separately authorized release/tap
-publication; it is not a current installation instruction.
+tap. Install the version currently published to the tap with
+`brew install rammses/tap/ipnedir`.
 
 ## Candidate archives and release controls
 

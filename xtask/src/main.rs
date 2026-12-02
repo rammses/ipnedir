@@ -56,7 +56,7 @@ mod tests {
         ] {
             let (code, message) = output(&args).unwrap_err();
             assert_eq!(code, 2);
-            assert!(message.contains("ipnedir 0.1.0 xtask"));
+            assert!(message.contains("ipnedir 0.2.0 xtask"));
             assert!(message.contains("matrix"));
         }
     }

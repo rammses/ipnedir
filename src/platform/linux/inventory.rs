@@ -1,5 +1,6 @@
 use super::netlink::{aligned_record, for_messages, u16_ne, u32_ne};
 use crate::model::{Address, CollectError, Counters, Interface, InterfaceId, State};
+use crate::presentation::{Group, LinkKind};
 use std::{
     collections::BTreeSet,
     net::{IpAddr, Ipv4Addr, Ipv6Addr},
@@ -15,9 +16,9 @@ pub fn decode_stats64(bytes: &[u8]) -> Option<(u64, u64)> {
     ))
 }
 
-fn for_attributes(
-    mut bytes: &[u8],
-    mut visit: impl FnMut(u16, &[u8]) -> Result<(), CollectError>,
+pub(super) fn for_attributes<'a>(
+    mut bytes: &'a [u8],
+    mut visit: impl FnMut(u16, &'a [u8]) -> Result<(), CollectError>,
 ) -> Result<(), CollectError> {
     while !bytes.is_empty() {
         if bytes.len() < 4 {
@@ -48,6 +49,8 @@ pub fn decode_links(bytes: &[u8], at: Instant) -> Result<Vec<Interface>, Collect
         let mut mtu = None;
         let mut link_address = None;
         let mut counters = None;
+        let mut link_info = None;
+        let mut duplicate_info = false;
         for_attributes(&msg.payload[16..], |kind, value| {
             match kind {
                 3 => {
@@ -70,6 +73,9 @@ pub fn decode_links(bytes: &[u8], at: Instant) -> Result<Vec<Interface>, Collect
                         _ => State::Unknown,
                     }
                 }
+                18 => {
+                    duplicate_info |= link_info.replace(value).is_some();
+                }
                 23 => {
                     counters = decode_stats64(value).map(|(rx, tx)| Counters {
                         at,
@@ -91,6 +97,18 @@ pub fn decode_links(bytes: &[u8], at: Instant) -> Result<Vec<Interface>, Collect
             mtu,
             link_address,
             counters,
+            kind: if duplicate_info {
+                LinkKind::default()
+            } else {
+                classify(
+                    if u32_ne(&msg.payload[8..]) & 8 != 0 {
+                        772
+                    } else {
+                        u16_ne(&msg.payload[2..])
+                    },
+                    link_info,
+                )
+            },
             speed_bps: None,
         });
         Ok(())
@@ -156,4 +174,52 @@ pub fn attach_addresses(links: &mut [Interface], bytes: &[u8]) -> Result<(), Col
         });
         Ok(())
     })
+}
+
+fn classify(link_type: u16, info: Option<&[u8]>) -> LinkKind {
+    let mut subtype = None;
+    if let Some(info) = info {
+        let parsed = for_attributes(info, |kind, value| {
+            if kind == 1 {
+                let name = value
+                    .strip_suffix(&[0])
+                    .filter(|name| !name.is_empty() && name.len() < 32 && !name.contains(&0));
+                if subtype.is_some() || name.is_none() {
+                    return Err(CollectError("invalid optional link kind".into()));
+                }
+                subtype = name;
+            }
+            Ok(())
+        });
+        if parsed.is_err() {
+            return LinkKind::default();
+        }
+    }
+    let group = match (link_type, subtype) {
+        (772, _) => Group::Loopback,
+        (768 | 769 | 776 | 778 | 823, None) => Group::Tunnel,
+        (
+            _,
+            Some(
+                b"wireguard" | b"tun" | b"gre" | b"gretap" | b"ip6gre" | b"ip6gretap" | b"ipip"
+                | b"sit" | b"ip6tnl" | b"vxlan" | b"geneve" | b"vti" | b"vti6",
+            ),
+        ) => Group::Tunnel,
+        (
+            _,
+            Some(
+                b"bridge" | b"bond" | b"vlan" | b"veth" | b"macvlan" | b"macvtap" | b"ipvlan"
+                | b"ipvtap" | b"dummy" | b"vrf" | b"ifb" | b"team",
+            ),
+        ) => Group::Virtual,
+        (801..=803, None) => Group::Wireless,
+        (1, None) => Group::Ethernet,
+        _ => Group::Unknown,
+    };
+    LinkKind {
+        group,
+        subtype: subtype.map(<[u8]>::to_vec),
+        source: Some("Linux link inventory"),
+        reported_medium: None,
+    }
 }

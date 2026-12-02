@@ -35,6 +35,7 @@ pub struct Counters {
 pub struct Interface {
     pub id: InterfaceId,
     pub state: State,
+    pub kind: crate::presentation::LinkKind,
     pub addresses: Vec<Address>,
     pub link_address: Option<Vec<u8>>,
     pub mtu: Option<u32>,

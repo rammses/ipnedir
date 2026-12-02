@@ -4,9 +4,8 @@ use crate::package::Archive;
 pub fn generate(tag: &str, archives: &[Archive]) -> Result<String, String> {
     crate::package::verify_tag(tag, ipnedir::VERSION)?;
     crate::package::validate_archives(archives, ipnedir::VERSION)?;
-    let mut formula = format!(
-        "class Ipnedir < Formula\n  desc \"One-shot native network-interface and traffic report\"\n  homepage \"https://github.com/rammses/ipnedir\"\n  version \"{}\"\n  license \"MIT\"\n",
-        ipnedir::VERSION
+    let mut formula = String::from(
+        "class Ipnedir < Formula\n  desc \"Network interface reports and live traffic dashboard\"\n  homepage \"https://github.com/rammses/ipnedir\"\n  license \"MIT\"\n",
     );
     for (os, suffix) in [("macos", "-apple-darwin"), ("linux", "-unknown-linux-gnu")] {
         formula.push_str(&format!("\n  on_{os} do\n"));
@@ -19,7 +18,7 @@ pub fn generate(tag: &str, archives: &[Archive]) -> Result<String, String> {
         }
         formula.push_str("  end\n");
     }
-    formula.push_str("\n  def install\n    bin.install \"ipnedir\"\n  end\n\n  test do\n    assert_equal \"ipnedir #{version}\\n\", shell_output(\"#{bin}/ipnedir --version\")\n    report = shell_output(\"#{bin}/ipnedir --offline\")\n    assert_equal 2, report.scan(\"disabled (--offline)\").length\n    assert_match \"RX\", report\n    assert_match \"TX\", report\n  end\nend\n");
+    formula.push_str("\n  def install\n    bin.install \"ipnedir\"\n  end\n\n  test do\n    assert_equal \"ipnedir #{version}\\n\", shell_output(\"#{bin}/ipnedir --version\")\n    report = shell_output(\"#{bin}/ipnedir --offline\")\n    assert_equal [\"pub  4  -  -  -  -  -  -  -  -  -  -\", \"pub  6  -  -  -  -  -  -  -  -  -  -\"], report.lines.last(2).map(&:strip)\n    assert_match \"RX\", report\n    assert_match \"TX\", report\n  end\nend\n");
     Ok(formula)
 }
 
@@ -30,7 +29,7 @@ mod tests {
 
     #[test]
     fn release_formula_associates_each_os_arch_url_and_actual_hash() {
-        let formula = generate("v0.1.0", &archives()).unwrap();
+        let formula = generate("v0.2.0", &archives()).unwrap();
         for (os, arch, name, hash) in [
             (
                 "linux",
@@ -58,7 +57,7 @@ mod tests {
             ),
         ] {
             let block = format!(
-                "    on_{arch} do\n      url \"https://github.com/rammses/ipnedir/releases/download/v0.1.0/{name}\"\n      sha256 \"{hash}\"\n    end"
+                "    on_{arch} do\n      url \"https://github.com/rammses/ipnedir/releases/download/v0.2.0/{name}\"\n      sha256 \"{hash}\"\n    end"
             );
             let os_block = formula
                 .split(&format!("  on_{os} do\n"))
@@ -72,28 +71,32 @@ mod tests {
         assert!(formula.starts_with("class Ipnedir < Formula\n"));
         assert!(formula.contains("homepage \"https://github.com/rammses/ipnedir\""));
         assert!(formula.contains("license \"MIT\""));
-        assert!(formula.contains("version \"0.1.0\""));
+        assert!(
+            !formula
+                .lines()
+                .any(|line| line.trim_start().starts_with("version "))
+        );
         assert!(formula.contains("bin.install \"ipnedir\""));
         assert!(formula.contains("shell_output(\"#{bin}/ipnedir --offline\")"));
-        assert!(formula.contains("disabled (--offline)"));
+        assert!(formula.contains("pub  4  -  -  -"));
     }
 
     #[test]
     fn release_formula_refuses_incomplete_swapped_and_injectable_metadata() {
-        assert!(generate("v0.1.0", &archives()[..3]).is_err());
+        assert!(generate("v0.2.0", &archives()[..3]).is_err());
         for tag in [
             "v0.1.1",
-            "v0.1.0\"",
-            "v0.1.0/../../evil",
+            "v0.2.0\"",
+            "v0.2.0/../../evil",
             "https://evil.test",
         ] {
             assert!(generate(tag, &archives()).is_err());
         }
         let mut swapped = archives();
         swapped[0].file = swapped[1].file.clone();
-        assert!(generate("v0.1.0", &swapped).is_err());
+        assert!(generate("v0.2.0", &swapped).is_err());
         let mut duplicate = archives();
         duplicate[1] = duplicate[0].clone();
-        assert!(generate("v0.1.0", &duplicate).is_err());
+        assert!(generate("v0.2.0", &duplicate).is_err());
     }
 }

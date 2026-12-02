@@ -12,6 +12,7 @@ pub(super) const AF_INET6: u8 = 30;
 
 pub(super) struct Link {
     pub index: u32,
+    pub kind: u8,
     pub address: Option<Vec<u8>>,
 }
 
@@ -103,6 +104,7 @@ pub(super) fn link(bytes: &[u8], expected_name: &[u8]) -> Result<Link, CollectEr
     let address = bytes[name_end..address_end].to_vec();
     Ok(Link {
         index,
+        kind: bytes[4],
         address: (!address.is_empty()).then_some(address),
     })
 }

@@ -10,12 +10,14 @@ use crate::{
     model::{PublicReport, PublicValue, Report},
     platform::Collector,
     public::PublicSource,
-    render::{self, Style},
+    render,
+    report::{self as output_report, Output},
     sample,
 };
 
-const USAGE: &str = "Usage: ipnedir [--offline | --help | --version]\n";
-const HELP: &str = "ipnedir - one-shot native network report\n\nUsage: ipnedir [--offline | --help | --version]\n\n  --offline       Local sample only; no public HTTP or DNS work\n  --help, -h      Show this help without collection or network work\n  --version, -V   Show version without collection or network work\n\nDefault mode contacts IPv4/IPv6 icanhazip endpoints over HTTPS, revealing\nthe respective egress IP to that service. Requests are direct (no proxies);\nVPN/system routing still applies. Failed or unfinished lookups are unavailable\nand do not delay the local report. RX/TX are best-effort one-second snapshot\ndeltas, not a bandwidth-capacity measurement. A replacement reusing the same\nindex/name with nondecreasing counters is indistinguishable from a continuing\ndevice. Use --offline for no requests.\n";
+const USAGE: &str =
+    "Usage: ipnedir [--offline] [--plain | --pretty | --watch] | --help | --version\n";
+const HELP: &str = "ipnedir - grouped network report and live dashboard\n\nUsage: ipnedir [--offline] [--plain | --pretty | --watch] | --help | --version\n\n  --plain         Whitespace-delimited report\n  --pretty        Aligned report (default on terminal stdout)\n  --watch         Live dashboard (terminal stdin and stdout, TERM other than dumb)\n  --offline       Local sample only; no public HTTP or DNS work\n  --help, -h      Show this help without collection or network work\n  --version, -V   Show version without collection or network work\n\nBoth modes contact IPv4/IPv6 icanhazip endpoints over HTTPS, revealing\nthe respective egress IP to that service. Requests are direct (no proxies);\nVPN/system routing still applies. Failed or unfinished lookups are unavailable\nand do not delay the local report. RX/TX are best-effort one-second snapshot\ndeltas, not a bandwidth-capacity measurement. A replacement reusing the same\nindex/name with nondecreasing counters is indistinguishable from a continuing\ndevice. Use --offline for no requests.\n\nThe default command prints grouped tables, with known default routes first.\nWatch looks up public IPs once at startup, accepts results for three seconds,\nand shows observation age. Arrow keys or j/k navigate, Tab changes focus,\nSpace pauses the display, ? opens help, and q quits. NO_COLOR disables color.\n";
 
 pub trait Clock {
     fn now(&self) -> Instant;
@@ -38,14 +40,20 @@ pub fn run<C: Collector, P: PublicSource>(
     make_collector: impl FnOnce() -> C,
     make_public: impl FnOnce() -> P,
     clock: &mut dyn Clock,
-    style: Style,
+    options: Output,
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> u8 {
-    let offline = match cli::parse(args) {
+    let (offline, format) = match cli::parse(args) {
         Ok(Action::Help) => return output(out, err, HELP),
         Ok(Action::Version) => return output(out, err, &format!("ipnedir {VERSION}\n")),
-        Ok(Action::Run { offline }) => offline,
+        Ok(Action::Run { offline, format }) => (offline, format),
+        Ok(Action::Watch { .. }) => {
+            return usage_error(
+                err,
+                "watch requires terminal stdin and stdout and TERM other than dumb",
+            );
+        }
         Err(error) => {
             let diagnostic = format!("ipnedir: {}\n{USAGE}", render::escape(error.0.as_bytes()));
             return if write_and_flush(err, &diagnostic).is_ok() {
@@ -90,7 +98,19 @@ pub fn run<C: Collector, P: PublicSource>(
         defaults,
         public: public_report,
     };
-    output(out, err, &render::text(&report, style))
+    let rows = output_report::rows(&report);
+    let result = options
+        .write(format, &rows, &mut *out)
+        .and_then(|()| out.flush());
+    output_status(result, err)
+}
+
+fn usage_error(err: &mut dyn Write, message: &str) -> u8 {
+    if write_and_flush(err, &format!("ipnedir: {message}\n{USAGE}")).is_ok() {
+        2
+    } else {
+        1
+    }
 }
 
 fn write_and_flush(out: &mut dyn Write, text: &str) -> io::Result<()> {
@@ -99,7 +119,11 @@ fn write_and_flush(out: &mut dyn Write, text: &str) -> io::Result<()> {
 }
 
 fn output(out: &mut dyn Write, err: &mut dyn Write, text: &str) -> u8 {
-    match write_and_flush(out, text) {
+    output_status(write_and_flush(out, text), err)
+}
+
+fn output_status(result: io::Result<()>, err: &mut dyn Write) -> u8 {
+    match result {
         Ok(()) => 0,
         Err(error) if error.kind() == io::ErrorKind::BrokenPipe => 0,
         Err(_) => {

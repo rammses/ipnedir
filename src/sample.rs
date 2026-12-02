@@ -69,6 +69,7 @@ mod tests {
             addresses: vec![],
             link_address: None,
             mtu: Some(1500),
+            kind: Default::default(),
             speed_bps: None,
             counters: Some(Counters {
                 at,

@@ -12,7 +12,7 @@ use ipnedir::{
     model::*,
     platform::Collector,
     public::PublicSource,
-    render::Style,
+    report::Output,
 };
 
 type Events = Rc<RefCell<Vec<&'static str>>>;
@@ -121,6 +121,7 @@ pub fn snapshot(at: Instant, rx_bytes: u64) -> Snapshot {
             ],
             link_address: Some(vec![2, 0, 0, 0, 0, 7]),
             mtu: Some(1500),
+            kind: Default::default(),
             speed_bps: Some(1_000_000_000),
             counters: Some(Counters {
                 at,
@@ -188,7 +189,7 @@ impl Rig {
                 }
             },
             &mut self.clock,
-            Style { color: false },
+            Output::default(),
             out,
             err,
         )

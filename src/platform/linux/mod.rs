@@ -3,8 +3,10 @@ pub mod inventory;
 pub mod netlink;
 pub mod nexthops;
 pub mod routes;
+#[cfg(target_os = "linux")]
+mod wireless;
 
-use crate::model::{CollectError, Coverage, Defaults, InterfaceId, Snapshot};
+use crate::model::{CollectError, Coverage, Defaults, Snapshot};
 use std::collections::BTreeMap;
 
 fn defaults_with(mut dump: impl FnMut(u16, &[u8]) -> Result<Vec<u8>, CollectError>) -> Defaults {
@@ -60,24 +62,50 @@ pub fn defaults() -> Defaults {
     defaults_with(netlink::dump)
 }
 
-fn collect_with(
+fn collect_inventory(
     mut dump: impl FnMut(u16, &[u8]) -> Result<Vec<u8>, CollectError>,
-    mut speed: impl FnMut(&InterfaceId) -> Option<u64>,
 ) -> Result<Snapshot, CollectError> {
     let links = dump(18, &[0; 16])?; // RTM_GETLINK, ifinfomsg AF_UNSPEC
     let at = std::time::Instant::now(); // near counter collection, before later queries
     let mut interfaces = inventory::decode_links(&links, at)?;
     let addresses = dump(22, &[0; 8])?; // RTM_GETADDR, ifaddrmsg AF_UNSPEC
     inventory::attach_addresses(&mut interfaces, &addresses)?;
-    for interface in &mut interfaces {
+    Ok(Snapshot { interfaces })
+}
+
+#[cfg(test)]
+fn collect_with(
+    dump: impl FnMut(u16, &[u8]) -> Result<Vec<u8>, CollectError>,
+    mut speed: impl FnMut(&crate::model::InterfaceId) -> Option<u64>,
+) -> Result<Snapshot, CollectError> {
+    let mut snapshot = collect_inventory(dump)?;
+    for interface in &mut snapshot.interfaces {
         interface.speed_bps = speed(&interface.id);
     }
-    Ok(Snapshot { interfaces })
+    Ok(snapshot)
 }
 
 #[cfg(target_os = "linux")]
 pub fn snapshot() -> Result<Snapshot, CollectError> {
-    collect_with(netlink::dump, ethtool::speed)
+    let mut snapshot = collect_inventory(netlink::dump)?;
+    let wireless = wireless::enumerate().unwrap_or_default();
+    for interface in &mut snapshot.interfaces {
+        if let Some(settings) = ethtool::settings(&interface.id) {
+            interface.speed_bps = settings.speed;
+            if wireless.contains(&interface.id)
+                && matches!(
+                    interface.kind.group,
+                    crate::presentation::Group::Ethernet | crate::presentation::Group::Unknown
+                )
+            {
+                interface.kind.group = crate::presentation::Group::Wireless;
+                interface.kind.source = Some("Linux nl80211");
+            }
+            interface.kind.reported_medium =
+                settings.medium.map(|medium| (medium, "Linux ethtool"));
+        }
+    }
+    Ok(snapshot)
 }
 
 #[cfg(target_os = "linux")]

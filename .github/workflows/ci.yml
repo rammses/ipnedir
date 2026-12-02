@@ -164,7 +164,7 @@ jobs:
               if mode == 'version':
                   assert result.stdout == ('ipnedir ' + version + '\n').encode(), result.stdout
               else:
-                  assert result.stdout.count(b'disabled (--offline)') == 2, result.stdout
+                  assert [row.split() for row in result.stdout.splitlines()[-2:]] == [[b'pub', family] + [b'-'] * 10 for family in (b'4', b'6')], result.stdout
                   assert b'\x1b' not in result.stdout, 'nonterminal offline report must not contain ANSI escapes'
           PY
           binary="./target/$TARGET/release/ipnedir"
@@ -202,7 +202,9 @@ jobs:
         run: |
           set -euo pipefail
           strace -f -e trace=%file -o target/native-evidence/native-files.trace "./target/$TARGET/release/ipnedir" --offline > target/native-evidence/traced-offline.txt 2> target/native-evidence/trace.stderr
-          strace -f -e trace=%network,ioctl -o target/native-evidence/native-sockets.trace "./target/$TARGET/release/ipnedir" --offline > target/native-evidence/socket-offline.txt 2> target/native-evidence/socket-trace.stderr
+          strace -f -yy -e trace=%network,ioctl -o /dev/fd/3 "./target/$TARGET/release/ipnedir" --offline \
+            3>&1 > target/native-evidence/socket-offline.txt 2> target/native-evidence/socket-trace.stderr \
+            | python3 .github/scripts/linux_trace_filter.py > target/native-evidence/native-sockets.trace
           python3 - <<'PY' | tee target/native-evidence/trace-validation.txt
           import ast, re
           from pathlib import Path
@@ -225,14 +227,19 @@ jobs:
           assert sockets.strip() and '+++ exited with 0 +++' in sockets
           assert 'AF_NETLINK' in sockets and 'NETLINK_ROUTE' in sockets, 'actual namespace-local netlink required'
           assert 'SIOCETHTOOL' in sockets or '0x8946' in sockets, 'actual read-only driver ioctl attempt required; success is optional'
-          assert Path('target/native-evidence/traced-offline.txt').read_bytes().count(b'disabled (--offline)') == 2
+          assert [row.split() for row in Path('target/native-evidence/traced-offline.txt').read_bytes().splitlines()[-2:]] == [[b'pub', family] + [b'-'] * 10 for family in (b'4', b'6')]
           print('Successful file/socket traces; decoded paths=' + str(len(paths)) + '; no sysfs/interface-data requests; actual NETLINK_ROUTE and ethtool ioctl attempts observed.')
           print('Optional-failure/wrong-view assembly regression is also required in the complete native test suite; no host network changes or synthetic traffic.')
           PY
+      - name: Exercise the native release dashboard through a PTY
+        run: |
+          set -euo pipefail
+          IPNEDIR_PTY_BINARY="./target/$TARGET/release/ipnedir" cargo +1.100.0 test --locked --test watch_pty -- --nocapture | tee target/native-evidence/watch-pty.log
       - name: Hash exact verification inputs and native binary
         run: |
           set -euo pipefail
-          shasum -a 256 Cargo.toml Cargo.lock rust-toolchain.toml release/targets.tsv xtask/Cargo.toml xtask/src/lib.rs xtask/src/main.rs xtask/src/targets.rs tests/native_smoke.rs .github/workflows/ci.yml "target/$TARGET/release/ipnedir" > target/native-evidence/inputs-and-binary.sha256
+          shasum -a 256 Cargo.toml Cargo.lock rust-toolchain.toml release/targets.tsv xtask/Cargo.toml xtask/src/lib.rs xtask/src/main.rs xtask/src/targets.rs tests/native_smoke.rs tests/watch_pty.rs .github/workflows/ci.yml .github/scripts/linux_trace_filter.py "target/$TARGET/release/ipnedir" > target/native-evidence/inputs-and-binary.sha256
+          find src -name '*.rs' -print | LC_ALL=C sort | xargs shasum -a 256 >> target/native-evidence/inputs-and-binary.sha256
           shasum -a 256 xtask/src/package.rs xtask/src/formula.rs .github/scripts/artifacts.py >> target/native-evidence/inputs-and-binary.sha256
       - name: Package and smoke this exact native candidate (no publication)
         if: ${{ inputs.package == true }}
@@ -278,6 +285,7 @@ jobs:
             target/native-evidence/socket-offline.txt
             target/native-evidence/socket-trace.stderr
             target/native-evidence/trace-validation.txt
+            target/native-evidence/watch-pty.log
             target/native-evidence/inputs-and-binary.sha256
             target/${{ matrix.target }}/release/ipnedir
 
