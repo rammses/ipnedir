@@ -65,6 +65,7 @@ pub(super) fn assemble(entries: &[Entry]) -> Result<Snapshot, CollectError> {
             } else {
                 Default::default()
             },
+            wifi: None,
             speed_bps: None,
             counters: None,
         });
@@ -121,6 +122,7 @@ pub(super) fn enrich(interface: &mut Interface, admin_up: bool, observation: Obs
         interface.counters =
             wire::ifmib_counters(&bytes, &interface.id.name).map(|(rx, tx)| Counters {
                 at: observation.at,
+                health: wire::ifmib_health(&bytes, &interface.id.name),
                 rx_bytes: Some(rx),
                 tx_bytes: Some(tx),
             });

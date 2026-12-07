@@ -228,7 +228,7 @@ fn prefix(address: &Address) -> Option<u8> {
         .filter(|n| *n <= if address.ip.is_ipv4() { 32 } else { 128 })
 }
 
-fn token(bytes: &[u8]) -> String {
+pub(crate) fn token(bytes: &[u8]) -> String {
     let mut token = String::new();
     for ch in bytes
         .split(|byte| *byte == b'\\')

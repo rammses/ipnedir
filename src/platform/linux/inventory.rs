@@ -1,5 +1,5 @@
 use super::netlink::{aligned_record, for_messages, u16_ne, u32_ne};
-use crate::model::{Address, CollectError, Counters, Interface, InterfaceId, State};
+use crate::model::{Address, CollectError, Counters, Interface, InterfaceId, LinkCounters, State};
 use crate::presentation::{Group, LinkKind};
 use std::{
     collections::BTreeSet,
@@ -14,6 +14,21 @@ pub fn decode_stats64(bytes: &[u8]) -> Option<(u64, u64)> {
         u64::from_ne_bytes(bytes.get(16..24)?.try_into().ok()?),
         u64::from_ne_bytes(bytes.get(24..32)?.try_into().ok()?),
     ))
+}
+
+fn decode_health(bytes: &[u8]) -> LinkCounters {
+    let field = |offset| {
+        Some(u64::from_ne_bytes(
+            bytes.get(offset..offset + 8)?.try_into().ok()?,
+        ))
+    };
+    LinkCounters {
+        rx_errors: field(32),
+        tx_errors: field(40),
+        rx_drops: field(48),
+        tx_drops: field(56),
+        rx_crc_errors: field(96),
+    }
 }
 
 pub(super) fn for_attributes<'a>(
@@ -79,6 +94,7 @@ pub fn decode_links(bytes: &[u8], at: Instant) -> Result<Vec<Interface>, Collect
                 23 => {
                     counters = decode_stats64(value).map(|(rx, tx)| Counters {
                         at,
+                        health: decode_health(value),
                         rx_bytes: Some(rx),
                         tx_bytes: Some(tx),
                     })
@@ -109,6 +125,7 @@ pub fn decode_links(bytes: &[u8], at: Instant) -> Result<Vec<Interface>, Collect
                     link_info,
                 )
             },
+            wifi: None,
             speed_bps: None,
         });
         Ok(())

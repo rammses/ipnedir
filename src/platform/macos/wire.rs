@@ -25,6 +25,23 @@ pub(super) fn ifmib_counters(bytes: &[u8], expected_name: &[u8]) -> Option<(u64,
     ))
 }
 
+pub(super) fn ifmib_health(bytes: &[u8], expected_name: &[u8]) -> crate::model::LinkCounters {
+    if valid_ifmib(bytes, expected_name).is_none() {
+        return Default::default();
+    }
+    let field = |offset| {
+        Some(u64::from_ne_bytes(
+            bytes.get(offset..offset + 8)?.try_into().ok()?,
+        ))
+    };
+    crate::model::LinkCounters {
+        rx_errors: field(92),
+        tx_errors: field(108),
+        rx_drops: field(148),
+        ..Default::default()
+    }
+}
+
 pub(super) fn ifmib_mtu(bytes: &[u8], expected_name: &[u8]) -> Option<u32> {
     valid_ifmib(bytes, expected_name)?;
     let mtu = u32::from_ne_bytes(bytes.get(60..64)?.try_into().ok()?);

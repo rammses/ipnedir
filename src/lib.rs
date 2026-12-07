@@ -12,3 +12,5 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 pub mod presentation;
 pub mod terminal_size;
 pub mod tui;
+
+mod route_report;

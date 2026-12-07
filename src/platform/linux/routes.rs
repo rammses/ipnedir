@@ -204,3 +204,133 @@ pub(super) fn covered<T>(value: T, reason: Option<String>) -> Coverage<T> {
         None => Coverage::Complete(value),
     }
 }
+
+pub(super) fn decode_table(bytes: &[u8]) -> Coverage<Vec<crate::model::Route>> {
+    let mut rows = Vec::new();
+    let mut reason = None;
+    if let Err(error) = for_messages(bytes, |message| {
+        let result = if message.kind == 24 {
+            append_route(message.payload, &mut rows)
+        } else {
+            Err(CollectError("unexpected route message type".into()))
+        };
+        if let Err(error) = result {
+            reason.get_or_insert(error.0);
+        }
+        Ok(())
+    }) {
+        reason.get_or_insert(error.0);
+    }
+    rows.sort_unstable();
+    covered(rows, reason)
+}
+
+fn append_route(payload: &[u8], rows: &mut Vec<crate::model::Route>) -> Result<(), CollectError> {
+    use crate::model::Route;
+    let header = payload
+        .get(..12)
+        .ok_or_else(|| CollectError("short route".into()))?;
+    let family = u16::from(header[0]);
+    let (zero, width) = match family {
+        2 => (std::net::Ipv4Addr::UNSPECIFIED.into(), 32),
+        10 => (std::net::Ipv6Addr::UNSPECIFIED.into(), 128),
+        _ => return Err(CollectError("unsupported route address family".into())),
+    };
+    if header[1] > width {
+        return Err(CollectError("invalid route prefix".into()));
+    }
+    let mut row = Route {
+        destination: zero,
+        prefix: header[1],
+        gateway: None,
+        interface: None,
+        table: Some(u32::from(header[4])),
+        metric: None,
+        nexthop: None,
+        weight: None,
+        kind: match header[7] {
+            1 => "unicast",
+            2 => "local",
+            3 => "broadcast",
+            4 => "anycast",
+            5 => "multicast",
+            6 => "blackhole",
+            7 => "unreachable",
+            8 => "prohibit",
+            9 => "throw",
+            10 => "NAT",
+            11 => "external",
+            _ => "unknown",
+        },
+    };
+    let mut has_destination = false;
+    let mut multipath = None;
+    for entry in attributes(&payload[12..]) {
+        let (kind, value) = entry?;
+        match kind {
+            1 => {
+                row.destination = route_ip(family, value)?;
+                has_destination = true;
+            }
+            4 => row.interface = Some(word(value, "interface index")?).filter(|n| *n > 0),
+            5 => row.gateway = Some(route_ip(family, value)?),
+            6 => row.metric = Some(word(value, "route metric")?),
+            9 => multipath = Some(value),
+            15 => row.table = Some(word(value, "route table")?),
+            18 => row.gateway = Some(route_via(value)?),
+            30 => row.nexthop = Some(word(value, "nexthop ID")?),
+            _ => {}
+        }
+    }
+    if row.prefix != 0 && !has_destination {
+        return Err(CollectError("route has no destination".into()));
+    }
+    if let Some(mut bytes) = multipath {
+        let mut entries = Vec::new();
+        while !bytes.is_empty() {
+            if bytes.len() < 8 {
+                return Err(CollectError("short multipath nexthop".into()));
+            }
+            let len = usize::from(u16_ne(bytes));
+            let (record, rest) = aligned_record(bytes, len, 8)?;
+            let mut hop = row.clone();
+            // Linux stores the configured inline weight minus one.
+            hop.weight = Some(u16::from(record[3]) + 1);
+            hop.interface = Some(u32_ne(&record[4..])).filter(|n| *n > 0 && *n <= i32::MAX as u32);
+            for entry in attributes(&record[8..len]) {
+                let (kind, value) = entry?;
+                match kind {
+                    5 => hop.gateway = Some(route_ip(family, value)?),
+                    18 => hop.gateway = Some(route_via(value)?),
+                    _ => {}
+                }
+            }
+            entries.push(hop);
+            bytes = rest;
+        }
+        if entries.is_empty() {
+            return Err(CollectError("empty multipath route".into()));
+        }
+        rows.extend(entries);
+    } else {
+        rows.push(row);
+    }
+    Ok(())
+}
+
+fn route_via(bytes: &[u8]) -> Result<std::net::IpAddr, CollectError> {
+    if bytes.len() < 2 {
+        return Err(CollectError("short route gateway".into()));
+    }
+    route_ip(u16_ne(bytes), &bytes[2..])
+}
+
+fn route_ip(family: u16, bytes: &[u8]) -> Result<std::net::IpAddr, CollectError> {
+    match (family, bytes) {
+        (2, [a, b, c, d]) => Ok([*a, *b, *c, *d].into()),
+        (10, bytes) if bytes.len() == 16 => {
+            Ok(<[u8; 16]>::try_from(bytes).expect("checked length").into())
+        }
+        _ => Err(CollectError("invalid route IP address".into())),
+    }
+}

@@ -29,7 +29,7 @@ mod tests {
 
     #[test]
     fn release_formula_associates_each_os_arch_url_and_actual_hash() {
-        let formula = generate("v0.2.2", &archives()).unwrap();
+        let formula = generate("v0.2.3", &archives()).unwrap();
         for (os, arch, name, hash) in [
             (
                 "linux",
@@ -57,7 +57,7 @@ mod tests {
             ),
         ] {
             let block = format!(
-                "    on_{arch} do\n      url \"https://github.com/rammses/ipnedir/releases/download/v0.2.2/{name}\"\n      sha256 \"{hash}\"\n    end"
+                "    on_{arch} do\n      url \"https://github.com/rammses/ipnedir/releases/download/v0.2.3/{name}\"\n      sha256 \"{hash}\"\n    end"
             );
             let os_block = formula
                 .split(&format!("  on_{os} do\n"))
@@ -83,20 +83,20 @@ mod tests {
 
     #[test]
     fn release_formula_refuses_incomplete_swapped_and_injectable_metadata() {
-        assert!(generate("v0.2.2", &archives()[..3]).is_err());
+        assert!(generate("v0.2.3", &archives()[..3]).is_err());
         for tag in [
             "v0.1.1",
-            "v0.2.2\"",
-            "v0.2.2/../../evil",
+            "v0.2.3\"",
+            "v0.2.3/../../evil",
             "https://evil.test",
         ] {
             assert!(generate(tag, &archives()).is_err());
         }
         let mut swapped = archives();
         swapped[0].file = swapped[1].file.clone();
-        assert!(generate("v0.2.2", &swapped).is_err());
+        assert!(generate("v0.2.3", &swapped).is_err());
         let mut duplicate = archives();
         duplicate[1] = duplicate[0].clone();
-        assert!(generate("v0.2.2", &duplicate).is_err());
+        assert!(generate("v0.2.3", &duplicate).is_err());
     }
 }

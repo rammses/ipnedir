@@ -33,6 +33,7 @@ ipnedir --offline         # Print a report using only local data
 | `--offline` | Collect only local data. The public address cells show `-`. |
 | `--plain` | Force the 12-field one-shot format. |
 | `--pretty` | Force the aligned one-shot format, including when redirected. |
+| `--routing` | Print the local routing table as whitespace-delimited rows and exit. |
 | `--watch` | Live dashboard with startup public IPv4/IPv6 lookup. |
 | `--watch --offline` | Live dashboard with local data only. |
 | `--help`, `-h` | Usage/privacy note, with no collector or network initialization. |
@@ -99,9 +100,53 @@ the full inventory. A collection failure marks the last good frame stale.
 Watch restores terminal settings on normal exit and handled termination.
 SIGKILL prevents cleanup.
 
+The Details pane shows cumulative RX/TX errors and drops where the OS
+reports them. Linux also shows RX CRC errors. Scroll Details to see the
+counters below the address list.
+
+For an associated Linux Wi-Fi client, the Link column shows the last
+driver-reported TX PHY rate, falling back to RX when TX is unavailable.
+Details shows both PHY rates, RSSI in dBm, TX retries and failures, and the
+retry rate between samples. PHY rates describe the radio link, while the
+RX and TX columns show measured traffic. Wired links use the driver-reported
+link speed. A dash indicates missing data.
+
+The Linux dashboard header shows TCP retransmitted segments per second for
+the current network namespace. Wi-Fi retries are link-layer events. The TCP
+counter comes from `/proc/net/snmp` and covers the namespace as a whole.
+
+Press `r` to open the IPv4 and IPv6 routing table. Each row shows the
+destination, gateway, and outgoing interface. Use the arrow keys or Page
+Up/Down to scroll and press `r` or Escape to return to interfaces. On narrow
+terminals, long addresses may show an ellipsis.
+
+Press `s` to cycle route sorting. **Subnet** orders IPv4 and IPv6 by numeric
+network address, with broader prefixes first when networks share an address.
+**Interface** groups by interface name. **Weight** shows Linux inline multipath
+weights and puts higher weights first. Routes without a reported weight appear
+last. Routes shown by nexthop object ID do not expose member weights.
+
+## Routing table in scripts
+
+`ipnedir --routing` reads the local routing table and writes whitespace-delimited
+rows without color or a traffic sample. The header starts with `#`. Missing
+values are `-`, and addresses use full CIDR notation in the destination
+column. Linux adds table IDs, metrics, and kernel nexthop IDs where available.
+Inline multipath routes have one row per next hop.
+
+```text
+# AF DESTINATION GATEWAY IFACE TABLE METRIC TYPE NHID
+```
+
+For example, print the gateway and interface of each IPv4 default route.
+
+```sh
+ipnedir --routing | awk '$1 == 4 && $2 == "0.0.0.0/0" {print $3, $4}'
+```
+
 ## Privacy and public lookup availability
 
-**Both modes make external requests unless offline.** One application lookup per family
+**The interface report and live dashboard make external requests unless offline.** One application lookup per family
 contacts the fixed endpoints `https://ipv4.icanhazip.com/` and
 `https://ipv6.icanhazip.com/`. The service sees the respective egress IP; normal
 system DNS resolution can also occur. Use **`--offline`** to prevent application

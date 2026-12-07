@@ -70,9 +70,11 @@ mod tests {
             link_address: None,
             mtu: Some(1500),
             kind: Default::default(),
+            wifi: None,
             speed_bps: None,
             counters: Some(Counters {
                 at,
+                health: Default::default(),
                 rx_bytes: Some(100),
                 tx_bytes: Some(500),
             }),
@@ -80,6 +82,7 @@ mod tests {
         let mut after = before.clone();
         after.counters = Some(Counters {
             at: at + Duration::from_secs(2),
+            health: Default::default(),
             rx_bytes: Some(250100),
             tx_bytes: Some(1000),
         });

@@ -55,6 +55,22 @@ fn address(index: u32, family: u8, prefix: u8, scope: u8, attrs: &[u8]) -> Vec<u
 }
 
 #[test]
+fn linux_snapshot_decodes_errors_and_drops_without_inventing_missing_crc() {
+    let mut stats = [0_u8; 104];
+    for (offset, value) in [(32, 17_u64), (40, 29), (48, 4), (56, 5), (96, 23)] {
+        stats[offset..offset + 8].copy_from_slice(&value.to_ne_bytes());
+    }
+    for (payload, crc) in [(&stats[..64], None), (&stats[..], Some(23))] {
+        let bytes = link(5, b"eth0\0", None, &attr(23, payload));
+        let parsed = decode_links(&bytes, Instant::now()).unwrap();
+        let health = parsed[0].counters.as_ref().unwrap().health;
+        assert_eq!((health.rx_errors, health.tx_errors), (Some(17), Some(29)));
+        assert_eq!((health.rx_drops, health.tx_drops), (Some(4), Some(5)));
+        assert_eq!(health.rx_crc_errors, crc);
+    }
+}
+
+#[test]
 fn linux_snapshot_stats64_accepts_64_bit_prefix_and_growing_tail() {
     let bytes: Vec<u8> = [7_u64, 9, 4_294_967_396, 8_589_934_792]
         .into_iter()
@@ -898,7 +914,7 @@ fn linux_snapshot_address_dump_failure_is_explicit_inventory_error() {
 fn linux_snapshot_native() {
     use std::collections::BTreeSet;
     let before = Instant::now();
-    let snapshot = super::snapshot().unwrap();
+    let snapshot = super::snapshot(false).unwrap();
     let after = Instant::now();
     let mut indices = BTreeSet::new();
     for item in &snapshot.interfaces {
@@ -1039,9 +1055,45 @@ fn route_fixtures() -> (Vec<u8>, Vec<u8>) {
             &[0x20, 1, 0x0d, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1],
         ),
     );
+    multipath[3] = 255; // maximum configured weight, encoded as weight minus one
     multipath.extend(inline_hop(9, 0, &[]));
     let v6 = route(10, 0, 100, 1, &attr(9, &multipath));
     (v4, v6)
+}
+
+#[test]
+fn linux_watch_routes_keeps_nondefault_policy_routes_and_inline_gateways() {
+    let (_, v6) = route_fixtures();
+    let mut attrs = attr(1, &[192, 0, 2, 0]);
+    attrs.extend(attr(4, &7_u32.to_ne_bytes()));
+    attrs.extend(attr(6, &50_u32.to_ne_bytes()));
+    attrs.extend(attr(15, &300_u32.to_ne_bytes()));
+    let mut v4 = route(2, 24, 0, 1, &attrs);
+    v4.extend(route(2, 24, 0, 1, &[]));
+    let Coverage::Incomplete { value: rows, .. } = super::routes::decode_table(&v4) else {
+        panic!("malformed route should mark the dump incomplete");
+    };
+    assert_eq!(rows.len(), 1);
+    let route = &rows[0];
+    assert_eq!(route.destination.to_string(), "192.0.2.0");
+    assert_eq!(
+        (route.prefix, route.interface, route.table, route.metric),
+        (24, Some(7), Some(300), Some(50))
+    );
+
+    let Coverage::Complete(rows) = super::routes::decode_table(&v6) else {
+        panic!("invalid IPv6 dump")
+    };
+    assert_eq!(rows.len(), 2);
+    assert!(rows.iter().any(
+        |route| route.gateway == Some("2001:db8::1".parse().unwrap())
+            && route.interface == Some(7)
+            && route.weight == Some(256)
+    ));
+    assert!(
+        rows.iter()
+            .any(|route| route.gateway.is_none() && route.interface == Some(9))
+    );
 }
 
 #[test]

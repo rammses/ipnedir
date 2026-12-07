@@ -235,7 +235,7 @@ fn cli_process_version_uses_package_version_without_ansi_or_errors() {
     for arg in ["--version", "-V"] {
         let output = invoke(&[arg]);
         assert_eq!(output.status.code(), Some(0));
-        assert_eq!(output.stdout, b"ipnedir 0.2.2\n");
+        assert_eq!(output.stdout, b"ipnedir 0.2.3\n");
         assert!(output.stderr.is_empty());
     }
 }
@@ -276,6 +276,28 @@ fn cli_process_offline_has_real_local_report_and_disabled_public_results() {
     assert!(rows.iter().all(|row| row.len() == 12));
     assert_eq!(rows[rows.len() - 2][..5], ["pub", "4", "-", "-", "-"]);
     assert_eq!(rows[rows.len() - 1][..5], ["pub", "6", "-", "-", "-"]);
+}
+
+#[test]
+fn cli_process_routing_is_an_awk_friendly_local_report() {
+    let output = invoke(&["--routing"]);
+    assert!(output.status.success(), "{output:?}");
+    assert!(!output.stdout.contains(&0x1b));
+    let text = String::from_utf8(output.stdout).unwrap();
+    let mut lines = text.lines();
+    assert_eq!(
+        lines.next(),
+        Some("# AF DESTINATION GATEWAY IFACE TABLE METRIC TYPE NHID")
+    );
+    for line in lines {
+        let columns: Vec<_> = line.split_whitespace().collect();
+        assert_eq!(columns.len(), 8, "{line}");
+        let (address, prefix) = columns[1].split_once('/').unwrap();
+        let address: std::net::IpAddr = address.parse().unwrap();
+        assert_eq!(columns[0], if address.is_ipv4() { "4" } else { "6" });
+        assert!(prefix.parse::<u8>().unwrap() <= if address.is_ipv4() { 32 } else { 128 });
+    }
+    assert_eq!(invoke(&["--routing", "--pretty"]).status.code(), Some(2));
 }
 
 #[test]

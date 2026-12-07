@@ -218,6 +218,14 @@ pub(super) fn collect_with(
     family: Family,
     query: &mut impl FnMut(&[i32; 6], Option<&mut [u8]>) -> QueryResult,
 ) -> Coverage<BTreeSet<u32>> {
+    collect_observed(family, query, |_| {})
+}
+
+fn collect_observed(
+    family: Family,
+    query: &mut impl FnMut(&[i32; 6], Option<&mut [u8]>) -> QueryResult,
+    observe: impl FnOnce(&[u8]),
+) -> Coverage<BTreeSet<u32>> {
     let af = match family {
         Family::V4 => AF_INET,
         Family::V6 => AF_INET6,
@@ -239,6 +247,7 @@ pub(super) fn collect_with(
             return query_failure(known, family, "size query exceeds the 16 MiB limit");
         }
         if size == 0 {
+            observe(&[]);
             return Coverage::Complete(BTreeSet::new());
         }
         let mut bytes = Vec::new();
@@ -248,6 +257,7 @@ pub(super) fn collect_with(
         bytes.resize(size, 0);
         match query(&mib, Some(&mut bytes)) {
             QueryResult::Success(length) if length <= size => {
+                observe(&bytes[..length]);
                 return match decode(&bytes[..length], family) {
                     complete @ Coverage::Complete(_) => complete,
                     Coverage::Incomplete { mut value, reason } => {
@@ -291,6 +301,99 @@ pub(super) fn defaults_with(
     }
 }
 
+#[cfg(any(target_os = "macos", test))]
+pub(super) fn decode_table(mut bytes: &[u8], family: Family) -> Coverage<Vec<crate::model::Route>> {
+    let mut rows = Vec::new();
+    let mut reason = None;
+    while !bytes.is_empty() {
+        let len = bytes
+            .get(..2)
+            .map_or(0, |n| usize::from(u16::from_ne_bytes([n[0], n[1]])));
+        if len < HEADER_LEN || len > bytes.len() {
+            reason.get_or_insert("truncated route record");
+            break;
+        }
+        match table_entry(&bytes[..len], family) {
+            Ok(row) => rows.push(row),
+            Err(error) => {
+                reason.get_or_insert(error);
+            }
+        }
+        bytes = &bytes[len..];
+    }
+    rows.sort_unstable();
+    match reason {
+        Some(reason) => Coverage::Incomplete {
+            value: rows,
+            reason: reason.into(),
+        },
+        None => Coverage::Complete(rows),
+    }
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn table_entry(bytes: &[u8], family: Family) -> Result<crate::model::Route, &'static str> {
+    if bytes[2] != VERSION || bytes[3] != GET || bytes[24..28] != [0; 4] {
+        return Err("invalid route record");
+    }
+    let flags = u32::from_ne_bytes(bytes[8..12].try_into().unwrap());
+    let bitmap = u32::from_ne_bytes(bytes[12..16].try_into().unwrap());
+    let addresses = sockaddrs(&bytes[HEADER_LEN..], bitmap)?;
+    let address = addresses[0].ok_or("route has no destination")?;
+    ip_bytes(address, family)?;
+    let mut index = u32::from(u16::from_ne_bytes([bytes[4], bytes[5]]));
+    if index == 0 {
+        index = addresses[4].map(link_index).transpose()?.unwrap_or(0);
+    }
+    let gateway = match addresses[1] {
+        Some(address) if address.get(1) == Some(&AF_LINK) => {
+            let link = link_index(address)?;
+            if index == 0 && flags & GATEWAY == 0 {
+                index = link;
+            }
+            None
+        }
+        Some(address) => Some(
+            wire::address(address, None, index)
+                .map_err(|_| "invalid route gateway")?
+                .ok_or("unsupported route gateway")?
+                .ip,
+        ),
+        None => None,
+    };
+    let destination = wire::address(address, None, index)
+        .map_err(|_| "invalid route destination")?
+        .ok_or("unsupported route destination")?
+        .ip;
+    let prefix = if flags & 0x4 != 0 {
+        if destination.is_ipv4() { 32 } else { 128 }
+    } else {
+        mask_prefix(addresses[2].ok_or("network route has no netmask")?, family)?
+    };
+    let kind = if flags & 0x1000 != 0 {
+        "blackhole"
+    } else if flags & 0x8 != 0 {
+        "reject"
+    } else if flags & UP == 0 {
+        "down"
+    } else if flags & 0x0020_0000 != 0 {
+        "local"
+    } else {
+        "unicast"
+    };
+    Ok(crate::model::Route {
+        destination,
+        prefix,
+        gateway,
+        interface: (index != 0).then_some(index),
+        table: None,
+        metric: None,
+        nexthop: None,
+        weight: None,
+        kind,
+    })
+}
+
 #[cfg(target_os = "macos")]
 pub(super) mod native {
     use std::{io, ptr};
@@ -299,6 +402,39 @@ pub(super) mod native {
 
     pub(in crate::platform::macos) fn defaults() -> Defaults {
         defaults_with(query)
+    }
+
+    pub(in crate::platform::macos) fn watch_routes() -> (Defaults, crate::model::RoutingTable) {
+        fn collect(
+            family: super::Family,
+        ) -> (
+            super::Coverage<std::collections::BTreeSet<u32>>,
+            super::Coverage<Vec<crate::model::Route>>,
+        ) {
+            let mut table = None;
+            let defaults = super::collect_observed(family, &mut query, |bytes| {
+                table = Some(super::decode_table(bytes, family));
+            });
+            let table = table.unwrap_or_else(|| {
+                let reason = match &defaults {
+                    super::Coverage::Unavailable(reason)
+                    | super::Coverage::Incomplete { reason, .. } => reason.clone(),
+                    super::Coverage::Complete(_) => "route dump unavailable".into(),
+                };
+                super::Coverage::Unavailable(reason)
+            });
+            (defaults, table)
+        }
+
+        let (v4, table4) = collect(super::Family::V4);
+        let (v6, table6) = collect(super::Family::V6);
+        (
+            Defaults { v4, v6 },
+            crate::model::RoutingTable {
+                v4: table4,
+                v6: table6,
+            },
+        )
     }
 
     fn query(mib: &[i32; 6], out: Option<&mut [u8]>) -> QueryResult {

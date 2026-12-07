@@ -122,9 +122,11 @@ pub fn snapshot(at: Instant, rx_bytes: u64) -> Snapshot {
             link_address: Some(vec![2, 0, 0, 0, 0, 7]),
             mtu: Some(1500),
             kind: Default::default(),
+            wifi: None,
             speed_bps: Some(1_000_000_000),
             counters: Some(Counters {
                 at,
+                health: Default::default(),
                 rx_bytes: Some(rx_bytes),
                 tx_bytes: Some(0),
             }),

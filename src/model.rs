@@ -29,6 +29,28 @@ pub struct Counters {
     pub at: Instant,
     pub rx_bytes: Option<u64>,
     pub tx_bytes: Option<u64>,
+    pub health: LinkCounters,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct LinkCounters {
+    pub rx_errors: Option<u64>,
+    pub tx_errors: Option<u64>,
+    pub rx_drops: Option<u64>,
+    pub tx_drops: Option<u64>,
+    pub rx_crc_errors: Option<u64>,
+}
+
+#[derive(Clone, Debug)]
+pub struct WifiStation {
+    pub at: Instant,
+    pub peer: [u8; 6],
+    pub connected_seconds: Option<u32>,
+    pub rssi_dbm: Option<i8>,
+    pub rx_bps: Option<u64>,
+    pub tx_bps: Option<u64>,
+    pub tx_retries: Option<u32>,
+    pub tx_failed: Option<u32>,
 }
 
 #[derive(Clone, Debug)]
@@ -41,6 +63,7 @@ pub struct Interface {
     pub mtu: Option<u32>,
     pub speed_bps: Option<u64>,
     pub counters: Option<Counters>,
+    pub wifi: Option<WifiStation>,
 }
 
 #[derive(Clone, Debug)]
@@ -94,4 +117,23 @@ pub struct Report {
     pub rates: BTreeMap<InterfaceId, Rates>,
     pub defaults: Defaults,
     pub public: PublicReport,
+}
+
+/// A configured route entry. Linux inline multipath produces one row per hop.
+#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub(crate) struct Route {
+    pub destination: IpAddr,
+    pub prefix: u8,
+    pub gateway: Option<IpAddr>,
+    pub interface: Option<u32>,
+    pub table: Option<u32>,
+    pub metric: Option<u32>,
+    pub nexthop: Option<u32>,
+    pub weight: Option<u16>,
+    pub kind: &'static str,
+}
+
+pub(crate) struct RoutingTable {
+    pub v4: Coverage<Vec<Route>>,
+    pub v6: Coverage<Vec<Route>>,
 }

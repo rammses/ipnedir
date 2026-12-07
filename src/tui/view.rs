@@ -1,4 +1,4 @@
-use std::{sync::Arc, time::Instant};
+use std::{cmp::Reverse, net::IpAddr, sync::Arc, time::Instant};
 
 use ratatui::{
     Frame as TerminalFrame,
@@ -8,10 +8,11 @@ use ratatui::{
 };
 
 use crate::{
-    model::{Defaults, InterfaceId, State},
+    model::{Coverage, Defaults, InterfaceId, Route, State},
     presentation::{self, Row},
     public::Observation,
     render,
+    route_report::{Interfaces, entries},
 };
 
 use super::{input::Key, sampler::Frame};
@@ -32,6 +33,9 @@ pub(super) struct View {
     paused: bool,
     help: bool,
     details: bool,
+    routes: bool,
+    route_scroll: usize,
+    route_sort: RouteSort,
     scroll: usize,
     index: usize,
 }
@@ -75,10 +79,17 @@ impl View {
         match key {
             Key::Quit => return false,
             Key::Escape if self.help => self.help = false,
+            Key::Escape if self.routes => self.routes = false,
             Key::Escape => return false,
             Key::Help => self.help = !self.help,
             _ if self.help => {}
-            Key::Tab => self.details = !self.details,
+            Key::Routes => self.routes = !self.routes,
+            Key::SortRoutes if self.routes => {
+                self.route_sort = self.route_sort.next();
+                self.route_scroll = 0;
+            }
+            Key::SortRoutes => {}
+            Key::Tab if !self.routes => self.details = !self.details,
             Key::Pause => {
                 self.paused = !self.paused;
                 self.frozen = if self.paused {
@@ -88,6 +99,7 @@ impl View {
                 };
                 self.reconcile();
             }
+            _ if self.routes => self.route_scroll = navigate(key, self.route_scroll),
             _ if self.details => self.scroll = navigate(key, self.scroll),
             _ => {
                 let rows = self.rows();
@@ -134,7 +146,7 @@ impl View {
             Style::default()
         };
         let [header, body, footer] = Layout::vertical([
-            Constraint::Length(6),
+            Constraint::Length(if cfg!(target_os = "linux") { 7 } else { 6 }),
             Constraint::Min(1),
             Constraint::Length(2),
         ])
@@ -205,6 +217,15 @@ impl View {
         {
             egress.push_str(" · route changed");
         }
+        if cfg!(target_os = "linux") {
+            let rate = visible
+                .filter(|_| !is_stale)
+                .and_then(|frame| frame.tcp_retransmit_rate);
+            egress.push_str(&format!(
+                "\nTCP retransmits (netns) · {}",
+                event_rate(rate, "seg/s")
+            ));
+        }
         target.render_widget(
             Paragraph::new(format!("{sample_status}\n{coverage}\n{egress}"))
                 .block(Block::bordered().title(" ipnedir ").border_style(accent)),
@@ -217,16 +238,27 @@ impl View {
         if visible.is_some_and(|frame| frame.histories.len() < rows.len()) {
             status.push_str(" · History limited to 512 interfaces");
         }
-        target.render_widget(
-            Paragraph::new(format!(
-                "{status}\n↑/↓ Select or scroll   Tab Focus   Space Pause   ? Help   q Quit"
-            )),
-            footer,
-        );
+        let controls = if self.routes {
+            "↑/↓ Scroll   PgUp/PgDn Page   s Sort   r/Esc Back   Space Pause   q Quit"
+        } else {
+            "↑/↓ Select or scroll   Tab Focus   r Routes   Space Pause   ? Help   q Quit"
+        };
+        target.render_widget(Paragraph::new(format!("{status}\n{controls}")), footer);
         if self.help {
             target.render_widget(Paragraph::new(
-                "↑/↓ or j/k   Select an interface or scroll details\nPage Up/Down, Home/End   Navigate focused pane\nTab   Toggle pane focus\nSpace   Pause display while sampling continues\n? or Esc   Close help\nq or Ctrl+C   Quit\n\nPublic lookups contact icanhazip at startup. Use --offline to disable them."
+                "↑/↓ or j/k   Select an interface or scroll details\nPage Up/Down, Home/End   Navigate focused pane\nTab   Toggle pane focus\nr   Switch between interfaces and routing table\ns   Sort routes by subnet, interface, or weight\nSpace   Pause display while sampling continues\n? or Esc   Close help\nq or Ctrl+C   Quit\n\nPublic lookups contact icanhazip at startup. Use --offline to disable them."
             ).wrap(Wrap { trim: false }).block(Block::bordered().title(" Keys ").border_style(accent)), body);
+            return;
+        }
+        if self.routes {
+            self.route_scroll = draw_routes(
+                target,
+                body,
+                visible,
+                (self.route_scroll, self.route_sort),
+                accent,
+                is_stale,
+            );
             return;
         }
         let mut table_rows = Vec::new();
@@ -258,7 +290,7 @@ impl View {
             cells.push(Cell::from(row.badges()));
             cells.push(Cell::from(render::bit_rate(rates.and_then(|r| r.rx))));
             cells.push(Cell::from(render::bit_rate(rates.and_then(|r| r.tx))));
-            cells.push(Cell::from(render::speed_text(item)));
+            cells.push(Cell::from(watch_link(item, is_stale)));
             let mut entry = TableRow::new(cells);
             if selected {
                 selected_row = table_rows.len();
@@ -325,11 +357,21 @@ impl View {
                     .source
                     .map_or_else(String::new, |source| format!(" · {source}")),
                 render::mtu_text(item),
-                render::speed_text(item),
+                watch_link(item, is_stale),
                 render::link_text(item),
             );
             if let Some((medium, source)) = item.kind.reported_medium {
                 details.push_str(&format!("Driver medium {} · {source}\n", medium.label()));
+            }
+            if let Some(wifi) = item.wifi.as_ref().filter(|_| !is_stale) {
+                let signal = wifi
+                    .rssi_dbm
+                    .map_or_else(|| "—".into(), |dbm| format!("{dbm} dBm"));
+                details.push_str(&format!(
+                    "Wi-Fi RSSI {signal}\nWi-Fi PHY RX {} · TX {}\n",
+                    render::bit_rate(wifi.rx_bps.map(|bps| bps as f64)),
+                    render::bit_rate(wifi.tx_bps.map(|bps| bps as f64)),
+                ));
             }
             let width = usize::from(detail_area.width.saturating_sub(6)).min(60);
             let history_end = if self.paused { frame.at } else { now };
@@ -345,6 +387,22 @@ impl View {
             for address in addresses {
                 details.push_str(&render::address_text(address, item));
                 details.push('\n');
+            }
+            if let Some(counters) = &item.counters {
+                let health = counters.health;
+                details.push_str(&format!("\nLink totals{}\nErrors RX {} · TX {}\nDrops RX {} · TX {}\nRX CRC errors {}\n",
+                    if is_stale { " (last sample)" } else { "" },
+                    count(health.rx_errors), count(health.tx_errors),
+                    count(health.rx_drops), count(health.tx_drops), count(health.rx_crc_errors),
+                ));
+            }
+            if let Some(wifi) = item.wifi.as_ref().filter(|_| !is_stale) {
+                details.push_str(&format!(
+                    "Wi-Fi TX retries {} · failed {}\nWi-Fi retry rate {}\n",
+                    count(wifi.tx_retries),
+                    count(wifi.tx_failed),
+                    event_rate(frame.wifi_retry_rates.get(&item.id).copied(), "retries/s"),
+                ));
             }
         }
         let inner_width = usize::from(detail_area.width.saturating_sub(2)).max(1);
@@ -373,6 +431,198 @@ impl View {
             detail_area,
         );
     }
+}
+
+#[derive(Clone, Copy, Default)]
+enum RouteSort {
+    #[default]
+    Subnet,
+    Interface,
+    Weight,
+}
+
+impl RouteSort {
+    fn next(self) -> Self {
+        match self {
+            Self::Subnet => Self::Interface,
+            Self::Interface => Self::Weight,
+            Self::Weight => Self::Subnet,
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Subnet => "Subnet",
+            Self::Interface => "Interface",
+            Self::Weight => "Weight",
+        }
+    }
+
+    fn order(self, routes: &mut [&Route], interfaces: &Interfaces<'_>) {
+        let subnet = |route: &Route| {
+            let network = match route.destination {
+                IpAddr::V4(ip) => {
+                    let mask = u32::MAX
+                        .checked_shl(32 - u32::from(route.prefix))
+                        .unwrap_or(0);
+                    IpAddr::from((u32::from(ip) & mask).to_be_bytes())
+                }
+                IpAddr::V6(ip) => {
+                    let mask = u128::MAX
+                        .checked_shl(128 - u32::from(route.prefix))
+                        .unwrap_or(0);
+                    IpAddr::from((u128::from(ip) & mask).to_be_bytes())
+                }
+            };
+            (network, route.prefix)
+        };
+        // Seed every mode with subnet order, so equal primary keys retain
+        // deterministic prefix and nexthop ordering.
+        routes.sort_by_key(|route| (subnet(route), *route));
+        match self {
+            Self::Subnet => {}
+            Self::Interface => routes.sort_by_key(|route| {
+                let name = interfaces.raw_name(route.interface);
+                (
+                    name.is_none(),
+                    name,
+                    route.interface.is_none(),
+                    route.interface,
+                )
+            }),
+            Self::Weight => routes.sort_by_key(|route| Reverse(route.weight)),
+        }
+    }
+}
+
+fn draw_routes(
+    target: &mut TerminalFrame<'_>,
+    area: ratatui::layout::Rect,
+    frame: Option<&Frame>,
+    (scroll, sort): (usize, RouteSort),
+    accent: Style,
+    stale: bool,
+) -> usize {
+    let Some(frame) = frame else {
+        target.render_widget(
+            Paragraph::new("Collecting routes…").block(Block::bordered().title(" Routing table ")),
+            area,
+        );
+        return 0;
+    };
+    let v4 = entries(&frame.routes.v4);
+    let v6 = entries(&frame.routes.v6);
+    let total = v4.len() + v6.len();
+    let [status, body] = Layout::vertical([Constraint::Length(1), Constraint::Min(1)]).areas(area);
+    let summary = format!(
+        "IPv4 {} ({}) · IPv6 {} ({}){}",
+        v4.len(),
+        coverage(&frame.routes.v4),
+        v6.len(),
+        coverage(&frame.routes.v6),
+        if stale { " · last sample" } else { "" },
+    );
+    target.render_widget(Paragraph::new(summary), status);
+    let block = Block::bordered().title(" Routing table ");
+    if total == 0 {
+        let message = if matches!(frame.routes.v4, Coverage::Complete(_))
+            && matches!(frame.routes.v6, Coverage::Complete(_))
+        {
+            "No routes found"
+        } else {
+            "No route entries available"
+        };
+        target.render_widget(Paragraph::new(message).block(block), body);
+        return 0;
+    }
+
+    let page = usize::from(body.height.saturating_sub(3)).max(1);
+    let scroll = scroll.min(total.saturating_sub(page));
+    let interfaces = Interfaces::new(Some(&frame.snapshot));
+    let mut ordered: Vec<_> = v4.iter().chain(v6).collect();
+    sort.order(&mut ordered, &interfaces);
+    let show_weight = matches!(sort, RouteSort::Weight);
+    let reserved = if show_weight { 28 } else { 22 };
+    let destination_width = ((area.width - reserved) / 2).min(43);
+    let gateway_width = (area.width - reserved - destination_width).min(39);
+    let rows = ordered.into_iter().skip(scroll).take(page).map(|route| {
+        let destination = format!("{}/{}", route.destination, route.prefix);
+        let gateway = match (route.gateway, route.nexthop, route.kind) {
+            (Some(gateway), _, _) => gateway.to_string(),
+            (_, Some(id), _) => format!("nhid {id}"),
+            (_, _, "unicast") if route.interface.is_some() => "on-link".into(),
+            (_, _, "unicast") => "-".into(),
+            (_, _, kind) => kind.into(),
+        };
+        let mut cells = vec![
+            route_cell(&destination, destination_width),
+            route_cell(&gateway, gateway_width),
+            interfaces.name(route.interface),
+        ];
+        if show_weight {
+            cells.push(count(route.weight));
+        }
+        TableRow::new(cells)
+    });
+    let mut columns = vec![
+        Constraint::Length(destination_width),
+        Constraint::Length(gateway_width),
+        Constraint::Min(16),
+    ];
+    let mut labels = vec!["Destination", "Gateway", "Interface"];
+    if show_weight {
+        columns.push(Constraint::Length(5));
+        labels.push("Wt");
+    }
+    target.render_widget(
+        Table::new(rows, columns)
+            .header(TableRow::new(labels).style(accent))
+            .block(block.title(format!(
+                " Routing table · Sort: {} · {}–{} of {} ",
+                sort.label(),
+                scroll + 1,
+                (scroll + page).min(total),
+                total
+            ))),
+        body,
+    );
+    scroll
+}
+
+// Routes and gateways are ASCII IP addresses, prefixes or kernel labels.
+fn route_cell(value: &str, width: u16) -> String {
+    let width = usize::from(width);
+    if value.len() > width {
+        format!("{}…", &value[..width - 1])
+    } else {
+        value.to_owned()
+    }
+}
+
+fn watch_link(item: &crate::model::Interface, stale: bool) -> String {
+    if stale {
+        return "—".into();
+    }
+    if let Some(bps) = item
+        .wifi
+        .as_ref()
+        .and_then(|wifi| wifi.tx_bps.or(wifi.rx_bps))
+    {
+        return render::bit_rate(Some(bps as f64));
+    }
+    if item.speed_bps.is_some_and(|speed| speed > 0) {
+        render::speed_text(item)
+    } else {
+        "—".into()
+    }
+}
+
+fn count<T: std::fmt::Display>(count: Option<T>) -> String {
+    count.map_or_else(|| "—".into(), |n| n.to_string())
+}
+
+fn event_rate(rate: Option<f64>, units: &str) -> String {
+    rate.map_or_else(|| "—".into(), |rate| format!("{rate:.1} {units}"))
 }
 
 fn navigate(key: Key, position: usize) -> usize {
@@ -460,6 +710,7 @@ mod tests {
             link_address: None,
             mtu: Some(1500),
             counters: None,
+            wifi: None,
             speed_bps: None,
         };
         Arc::new(Frame {
@@ -474,6 +725,12 @@ mod tests {
                 v6: Coverage::Unavailable("not available".into()),
             },
             rates: BTreeMap::new(),
+            routes: crate::model::RoutingTable {
+                v4: Coverage::Complete(Vec::new()),
+                v6: Coverage::Complete(Vec::new()),
+            },
+            wifi_retry_rates: BTreeMap::new(),
+            tcp_retransmit_rate: None,
             histories: BTreeMap::new(),
             at: now,
         })
@@ -503,6 +760,99 @@ mod tests {
             .map(|row| row.iter().map(|cell| cell.symbol()).collect::<String>())
             .collect::<Vec<_>>()
             .join("\n")
+    }
+
+    #[test]
+    fn route_sort_uses_masked_subnets_interface_names_and_reported_weights() {
+        let frame = sample(Instant::now(), 2);
+        let names = Interfaces::new(Some(&frame.snapshot));
+        let route = |ip: &str, prefix, interface, weight| Route {
+            destination: ip.parse().unwrap(),
+            prefix,
+            gateway: None,
+            interface,
+            table: None,
+            metric: None,
+            nexthop: None,
+            weight,
+            kind: "unicast",
+        };
+        let broad = route("10.0.99.20", 16, Some(2), Some(2));
+        let narrow = route("10.0.0.0", 24, Some(1), Some(1));
+        let default = route("::", 0, None, None);
+        let heavier = route("2001:db8::2", 128, Some(1), Some(5));
+        let mut ordered = [&default, &narrow, &broad, &heavier];
+        RouteSort::Subnet.order(&mut ordered, &names);
+        assert_eq!(ordered, [&broad, &narrow, &default, &heavier]);
+        RouteSort::Interface.order(&mut ordered, &names);
+        assert_eq!(ordered, [&narrow, &heavier, &broad, &default]);
+        RouteSort::Weight.order(&mut ordered, &names);
+        assert_eq!(ordered, [&heavier, &broad, &narrow, &default]);
+    }
+
+    #[test]
+    fn route_view_shows_ipv6_gateway_and_returns_to_interfaces() {
+        let now = Instant::now();
+        let mut frame = sample(now, 2);
+        Arc::get_mut(&mut frame).unwrap().routes.v6 =
+            Coverage::Complete(vec![crate::model::Route {
+                destination: "2001:db8::".parse().unwrap(),
+                prefix: 64,
+                gateway: Some("2001:db8:abcd:1234:4567:8989:aaaa:bbbb".parse().unwrap()),
+                interface: Some(2),
+                table: Some(100),
+                metric: Some(24),
+                nexthop: None,
+                weight: None,
+                kind: "unicast",
+            }]);
+        let mut view = View::default();
+        view.update(frame);
+        assert!(view.key(Key::Routes));
+        let screen = contents(&mut view, 80, 24, now);
+        assert!(screen.contains("2001:db8::/64"));
+        let line = screen
+            .lines()
+            .find(|line| line.contains("2001:db8::/64"))
+            .unwrap();
+        assert!(line.contains("2001:db8:abcd:1234:4567:8989…"));
+        assert!(line.contains("wireless"));
+        assert!(
+            contents(&mut view, 120, 24, now).contains("2001:db8:abcd:1234:4567:8989:aaaa:bbbb")
+        );
+        assert!(view.key(Key::SortRoutes));
+        assert!(contents(&mut view, 80, 24, now).contains("Sort: Interface"));
+        assert!(view.key(Key::SortRoutes));
+        assert!(contents(&mut view, 80, 24, now).contains("Sort: Weight"));
+        assert!(view.key(Key::SortRoutes));
+        assert!(contents(&mut view, 80, 24, now).contains("Sort: Subnet"));
+        assert!(view.key(Key::Escape));
+        assert!(!view.routes);
+        assert!(contents(&mut view, 80, 24, now).contains("Interfaces"));
+    }
+
+    #[test]
+    fn dashboard_link_shows_wifi_phy_rate_without_ethtool_speed() {
+        let now = Instant::now();
+        let mut frame = sample(now, 2);
+        let item = &mut Arc::get_mut(&mut frame).unwrap().snapshot.interfaces[1];
+        item.wifi = Some(crate::model::WifiStation {
+            at: now,
+            peer: [0; 6],
+            connected_seconds: Some(10),
+            rssi_dbm: Some(-60),
+            rx_bps: Some(720_000_000),
+            tx_bps: Some(1_200_000_000),
+            tx_retries: Some(44),
+            tx_failed: Some(2),
+        });
+        assert_eq!(watch_link(item, false), "1.2 Gbit/s");
+        assert_eq!(watch_link(item, true), "—");
+        item.wifi.as_mut().unwrap().tx_bps = None;
+        assert_eq!(watch_link(item, false), "720.0 Mbit/s");
+        item.wifi = None;
+        item.speed_bps = Some(1_000_000_000);
+        assert_eq!(watch_link(item, false), "1.0 Gbit/s");
     }
 
     #[test]

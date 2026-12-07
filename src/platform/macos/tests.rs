@@ -110,6 +110,27 @@ fn route_incomplete(coverage: Coverage<BTreeSet<u32>>, expected: &[u32]) {
 }
 
 #[test]
+fn darwin_watch_routes_decodes_default_gateway_and_host_route() {
+    let mut bytes = route(
+        7,
+        3,
+        &[(0, v4([0; 4])), (1, v4([192, 0, 2, 1])), (2, vec![0; 4])],
+    );
+    bytes.extend(route(7, 1 | 4, &[(0, v4([192, 0, 2, 20]))]));
+    let Coverage::Complete(rows) = routes::decode_table(&bytes, Family::V4) else {
+        panic!("expected a complete routes table");
+    };
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0].prefix, 0);
+    assert_eq!(rows[0].gateway, Some("192.0.2.1".parse().unwrap()));
+    assert_eq!(
+        rows[1].destination,
+        "192.0.2.20".parse::<std::net::IpAddr>().unwrap()
+    );
+    assert_eq!((rows[1].prefix, rows[1].interface), (32, Some(7)));
+}
+
+#[test]
 fn darwin_routes_zero_length_sockaddr_advances_four_on_lp64() {
     assert_eq!(wire::sockaddr_stride(0), Some(4));
     assert_eq!(wire::sockaddr_stride(1), Some(4));
@@ -852,6 +873,18 @@ fn darwin_routes_native_read_only_defaults_have_explicit_per_family_coverage() {
             other => panic!("native route dump did not complete: {other:?}"),
         }
     }
+}
+
+#[test]
+fn darwin_inventory_ifmib_decodes_available_link_errors_and_drops() {
+    let mut bytes = ifmib();
+    for (offset, value) in [(92, 11_u64), (108, 12), (148, 13)] {
+        bytes[offset..offset + 8].copy_from_slice(&value.to_ne_bytes());
+    }
+    let health = wire::ifmib_health(&bytes, b"en0");
+    assert_eq!((health.rx_errors, health.tx_errors), (Some(11), Some(12)));
+    assert_eq!((health.rx_drops, health.tx_drops), (Some(13), None));
+    assert_eq!(wire::ifmib_health(&bytes, b"en1"), Default::default());
 }
 
 #[test]

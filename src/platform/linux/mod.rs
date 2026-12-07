@@ -10,11 +10,28 @@ use crate::model::{CollectError, Coverage, Defaults, Snapshot};
 use std::collections::BTreeMap;
 
 fn defaults_with(mut dump: impl FnMut(u16, &[u8]) -> Result<Vec<u8>, CollectError>) -> Defaults {
+    collect_routes(&mut dump, false).0
+}
+
+fn collect_routes(
+    dump: &mut impl FnMut(u16, &[u8]) -> Result<Vec<u8>, CollectError>,
+    include_table: bool,
+) -> (Defaults, Option<crate::model::RoutingTable>) {
     // Linux v6.12 rtnetlink.h: RTM_GETROUTE=26, rtmsg=12. AF_INET/AF_INET6
     // only; RT_TABLE_UNSPEC, no RTA_TABLE/filter/lookup attributes or flags.
     // The accepted dump transport supplies NLM_F_REQUEST | NLM_F_DUMP.
     let v4 = dump(26, &[2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
     let v6 = dump(26, &[10, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+    let table = include_table.then(|| {
+        let decode = |result: &Result<Vec<u8>, CollectError>| match result {
+            Ok(bytes) => routes::decode_table(bytes),
+            Err(error) => Coverage::Unavailable(error.0.clone()),
+        };
+        crate::model::RoutingTable {
+            v4: decode(&v4),
+            v6: decode(&v6),
+        }
+    });
     let needs_v4 = v4.as_ref().is_ok_and(|bytes| routes::needs_nexthops(bytes));
     let needs_v6 = v6.as_ref().is_ok_and(|bytes| routes::needs_nexthops(bytes));
     let (hops, object_warning) = if needs_v4 || needs_v6 {
@@ -51,15 +68,24 @@ fn defaults_with(mut dump: impl FnMut(u16, &[u8]) -> Result<Vec<u8>, CollectErro
             (coverage, _) => coverage,
         }
     };
-    Defaults {
-        v4: decode(v4, "IPv4", needs_v4),
-        v6: decode(v6, "IPv6", needs_v6),
-    }
+    (
+        Defaults {
+            v4: decode(v4, "IPv4", needs_v4),
+            v6: decode(v6, "IPv6", needs_v6),
+        },
+        table,
+    )
 }
 
 #[cfg(target_os = "linux")]
 pub fn defaults() -> Defaults {
     defaults_with(netlink::dump)
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn watch_routes() -> (Defaults, crate::model::RoutingTable) {
+    let (defaults, table) = collect_routes(&mut netlink::dump, true);
+    (defaults, table.expect("routing table was requested"))
 }
 
 fn collect_inventory(
@@ -86,20 +112,23 @@ fn collect_with(
 }
 
 #[cfg(target_os = "linux")]
-pub fn snapshot() -> Result<Snapshot, CollectError> {
+pub fn snapshot(watch: bool) -> Result<Snapshot, CollectError> {
     let mut snapshot = collect_inventory(netlink::dump)?;
-    let wireless = wireless::enumerate().unwrap_or_default();
+    let wireless = wireless::enumerate(watch).unwrap_or_default();
     for interface in &mut snapshot.interfaces {
         if let Some(settings) = ethtool::settings(&interface.id) {
             interface.speed_bps = settings.speed;
-            if wireless.contains(&interface.id)
+            if wireless.contains_key(&interface.id)
                 && matches!(
                     interface.kind.group,
-                    crate::presentation::Group::Ethernet | crate::presentation::Group::Unknown
+                    crate::presentation::Group::Ethernet
+                        | crate::presentation::Group::Unknown
+                        | crate::presentation::Group::Wireless
                 )
             {
                 interface.kind.group = crate::presentation::Group::Wireless;
                 interface.kind.source = Some("Linux nl80211");
+                interface.wifi = wireless.get(&interface.id).cloned().flatten();
             }
             interface.kind.reported_medium =
                 settings.medium.map(|medium| (medium, "Linux ethtool"));

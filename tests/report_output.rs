@@ -38,6 +38,7 @@ fn fixture() -> Report {
             .collect(),
         link_address: (index == 4).then_some(vec![2, 0, 0, 0, 0, 4]),
         mtu: Some(1500),
+        wifi: None,
         speed_bps: (index == 4).then_some(1_000_000_000),
         counters: None,
     };

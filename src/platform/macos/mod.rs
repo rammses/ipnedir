@@ -20,5 +20,10 @@ pub fn defaults() -> crate::model::Defaults {
     routes::native::defaults()
 }
 
+#[cfg(target_os = "macos")]
+pub(crate) fn watch_routes() -> (crate::model::Defaults, crate::model::RoutingTable) {
+    routes::native::watch_routes()
+}
+
 #[cfg(test)]
 mod tests;

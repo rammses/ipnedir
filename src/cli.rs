@@ -3,6 +3,7 @@ use std::ffi::OsString;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Action {
     Watch { offline: bool },
+    Routing,
     Help,
     Version,
     Run { offline: bool, format: Format },
@@ -23,6 +24,7 @@ pub fn parse(args: &[OsString]) -> Result<Action, UsageError> {
     let mut action = None;
     let mut offline = false;
     let mut watch = false;
+    let mut routing = false;
     let mut format = Format::Auto;
     for arg in args {
         let next = match arg
@@ -31,6 +33,10 @@ pub fn parse(args: &[OsString]) -> Result<Action, UsageError> {
         {
             "--offline" => {
                 offline = true;
+                continue;
+            }
+            "--routing" => {
+                routing = true;
                 continue;
             }
             "--watch" => {
@@ -63,10 +69,14 @@ pub fn parse(args: &[OsString]) -> Result<Action, UsageError> {
         action = Some(next);
     }
     match action {
-        Some(_) if offline || watch || format != Format::Auto => Err(UsageError(
+        Some(_) if offline || watch || routing || format != Format::Auto => Err(UsageError(
             "distinct action modes cannot be combined".into(),
         )),
         Some(action) => Ok(action),
+        None if routing && (watch || format == Format::Pretty) => Err(UsageError(
+            "--routing cannot be combined with --watch or --pretty".into(),
+        )),
+        None if routing => Ok(Action::Routing),
         None if watch && format != Format::Auto => Err(UsageError(
             "output format flags apply to the one-shot report".into(),
         )),

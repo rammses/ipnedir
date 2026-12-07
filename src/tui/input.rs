@@ -13,6 +13,8 @@ pub(super) enum Key {
     Tab,
     Pause,
     Help,
+    Routes,
+    SortRoutes,
 }
 
 #[derive(Default)]
@@ -57,6 +59,8 @@ impl Input {
                 b'\t' => Some(Key::Tab),
                 b' ' => Some(Key::Pause),
                 b'?' => Some(Key::Help),
+                b'r' => Some(Key::Routes),
+                b's' => Some(Key::SortRoutes),
                 _ => None,
             };
         }
@@ -100,6 +104,8 @@ fn extended(payload: &[u8]) -> Option<Key> {
         106 => Some(Key::Down),
         107 => Some(Key::Up),
         113 => Some(Key::Quit),
+        114 => Some(Key::Routes),
+        115 => Some(Key::SortRoutes),
         _ => None,
     }
 }
