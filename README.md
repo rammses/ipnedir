@@ -34,14 +34,16 @@ ipnedir --offline         # Print a report using only local data
 | `--plain` | Force the 12-field one-shot format. |
 | `--pretty` | Force the aligned one-shot format, including when redirected. |
 | `--routing` | Print the local routing table as whitespace-delimited rows and exit. |
+| `--nameservers`, `--ns` | Print local DNS resolver settings and exit. |
 | `--watch` | Live dashboard with startup public IPv4/IPv6 lookup. |
 | `--watch --offline` | Live dashboard with local data only. |
 | `--help`, `-h` | Usage/privacy note, with no collector or network initialization. |
 | `--version`, `-V` | Version only, with no collector or network initialization. |
 
 Unknown options, positional arguments, and combinations of distinct modes are
-usage errors (exit **2**, stderr). Exit **1** means mandatory local inventory
-failure or a non-BrokenPipe output error. Optional unavailable data is exit **0**.
+usage errors (exit **2**, stderr). Exit **1** includes mandatory local inventory
+failure, unavailable DNS configuration in nameserver mode, and non-BrokenPipe
+output errors. Optional unavailable data is exit **0**.
 An early-closed stdout pipe exits quietly with **0**, including failure at flush.
 Watch requires terminal stdin and stdout and rejects `TERM=dumb`. An external
 SIGINT exits with **130** and SIGTERM with **143**.
@@ -142,6 +144,25 @@ For example, print the gateway and interface of each IPv4 default route.
 
 ```sh
 ipnedir --routing | awk '$1 == 4 && $2 == "0.0.0.0/0" {print $3, $4}'
+```
+
+## DNS resolver settings
+
+`ipnedir --nameservers` prints the local resolver configuration without making
+DNS queries or public IP requests. macOS uses `scutil --dns`, including scoped
+resolvers. Linux tries `resolvectl status`, then the older
+`systemd-resolve --status`, then reads `/etc/resolv.conf` on systems where
+neither tool returns configuration.
+
+The first section has three whitespace-delimited columns, `STATE SCOPE SERVER`.
+Servers selected by systemd appear first as `current`, followed by other
+`configured` servers. macOS and `/etc/resolv.conf` report configured servers
+in resolver order. Scope identifies a global setting, a Linux link index, or
+a macOS resolver number. The detailed output follows as comment lines and
+identifies the configuration source.
+
+```sh
+ipnedir --ns | awk '!/^#/ {print $3}'
 ```
 
 ## Privacy and public lookup availability

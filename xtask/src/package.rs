@@ -912,7 +912,7 @@ pub(crate) mod tests {
             target: target.into(),
             file: file.into(),
             sha256: hash.to_string().repeat(64),
-            version: "0.2.3".into(),
+            version: "0.2.4".into(),
             source_revision: "f5494bd2e7939fd99ca475c40561fed38ab2bea3".into(),
         })
         .collect()
@@ -1001,11 +1001,11 @@ pub(crate) mod tests {
     #[test]
     fn release_manifest_rejects_missing_swapped_duplicate_and_unsafe_records() {
         let valid = archives();
-        assert!(validate_archives(&valid, "0.2.3").is_ok());
-        assert!(validate_archives(&valid[..3], "0.2.3").is_err());
+        assert!(validate_archives(&valid, "0.2.4").is_ok());
+        assert!(validate_archives(&valid[..3], "0.2.4").is_err());
         let mut duplicate = valid.clone();
         duplicate[3] = duplicate[0].clone();
-        assert!(validate_archives(&duplicate, "0.2.3").is_err());
+        assert!(validate_archives(&duplicate, "0.2.4").is_err());
         for field in ["target", "file", "sha256", "version", "source_revision"] {
             for bad in [
                 "",
@@ -1024,7 +1024,7 @@ pub(crate) mod tests {
                     _ => records[0].source_revision = bad.into(),
                 }
                 assert!(
-                    validate_archives(&records, "0.2.3").is_err(),
+                    validate_archives(&records, "0.2.4").is_err(),
                     "{field}: {bad:?}"
                 );
             }
@@ -1037,16 +1037,16 @@ pub(crate) mod tests {
         ] {
             let mut records = valid.clone();
             records[0].sha256 = hash;
-            assert!(validate_archives(&records, "0.2.3").is_err());
+            assert!(validate_archives(&records, "0.2.4").is_err());
         }
         let mut swapped = valid.clone();
         swapped[0].file = valid[1].file.clone();
-        assert!(validate_archives(&swapped, "0.2.3").is_err());
+        assert!(validate_archives(&swapped, "0.2.4").is_err());
         let mut local = valid;
         for archive in &mut local {
             archive.source_revision = "local-uncommitted".into();
         }
-        assert!(validate_archives(&local, "0.2.3").is_ok());
+        assert!(validate_archives(&local, "0.2.4").is_ok());
     }
 
     #[test]
@@ -1093,13 +1093,13 @@ pub(crate) mod tests {
 
     #[test]
     fn release_record_round_trip_is_strict_and_preserves_source() {
-        let text = "target\tfile\tsha256\tversion\tsource_revision\nx86_64-unknown-linux-gnu\tipnedir-x86_64-unknown-linux-gnu.tar.gz\t1111111111111111111111111111111111111111111111111111111111111111\t0.2.3\tf5494bd2e7939fd99ca475c40561fed38ab2bea3\n";
+        let text = "target\tfile\tsha256\tversion\tsource_revision\nx86_64-unknown-linux-gnu\tipnedir-x86_64-unknown-linux-gnu.tar.gz\t1111111111111111111111111111111111111111111111111111111111111111\t0.2.4\tf5494bd2e7939fd99ca475c40561fed38ab2bea3\n";
         assert_eq!(parse_record(text).unwrap(), archives()[0]);
         assert_eq!(record_text(&archives()[0]), text);
         for bad in [
             text.repeat(2),
             text.replace("target\tfile", "file\ttarget"),
-            text.replace("\t0.2.3\t", "\t0.2.3\textra\t"),
+            text.replace("\t0.2.4\t", "\t0.2.4\textra\t"),
             text.replace("\n", "\r\n"),
         ] {
             assert!(parse_record(&bad).is_err());
@@ -1215,7 +1215,7 @@ pub(crate) mod tests {
     fn release_prepare_rehashes_real_archives_then_writes_checksums_and_formula() {
         let fixture = Fixture::new();
         let records = candidate_set(&fixture);
-        assert_eq!(prepare_release("v0.2.3", &fixture.0).unwrap(), records);
+        assert_eq!(prepare_release("v0.2.4", &fixture.0).unwrap(), records);
         let sums = fs::read_to_string(fixture.0.join("checksums.txt")).unwrap();
         for record in &records {
             assert!(sums.contains(&format!("{}  {}\n", record.sha256, record.file)));
@@ -1223,7 +1223,7 @@ pub(crate) mod tests {
         let formula = fs::read_to_string(fixture.0.join("Formula/ipnedir.rb")).unwrap();
         assert!(formula.contains(&format!("sha256 \"{}\"", records[0].sha256)));
         // Existing prepared outputs are never silently overwritten.
-        assert!(prepare_release("v0.2.3", &fixture.0).is_err());
+        assert!(prepare_release("v0.2.4", &fixture.0).is_err());
         assert_eq!(
             fs::read_to_string(fixture.0.join("Formula/ipnedir.rb")).unwrap(),
             formula
@@ -1308,7 +1308,7 @@ pub(crate) mod tests {
             }
             let before = fs::read_dir(&fixture.0).unwrap().count();
             assert!(
-                prepare_release("v0.2.3", &fixture.0).is_err(),
+                prepare_release("v0.2.4", &fixture.0).is_err(),
                 "accepted {fault}"
             );
             assert!(!fixture.0.join("checksums.txt").exists());
@@ -1336,14 +1336,14 @@ pub(crate) mod tests {
             let saved = outside.0.join("saved");
             fs::rename(&path, &saved).unwrap();
             symlink(&saved, &path).unwrap();
-            assert!(verify_set("v0.2.3", &fixture.0).is_err());
+            assert!(verify_set("v0.2.4", &fixture.0).is_err());
             assert!(saved.exists());
         }
         let fixture = Fixture::new();
         let link = fixture.0.join("link");
         symlink(&fixture.0, &link).unwrap();
-        assert!(prepare_release("v0.2.3", &link).is_err());
-        assert!(prepare_release("v0.2.3", &fixture.0.join("../other")).is_err());
+        assert!(prepare_release("v0.2.4", &link).is_err());
+        assert!(prepare_release("v0.2.4", &fixture.0.join("../other")).is_err());
     }
 
     #[test]
@@ -1412,7 +1412,7 @@ pub(crate) mod tests {
                 "fixture",
             ],
         );
-        call(&fixture.0, &["tag", "v0.2.3"]);
+        call(&fixture.0, &["tag", "v0.2.4"]);
         call(&fixture.0, &["rev-parse", "HEAD"]).trim().into()
     }
 
@@ -1443,17 +1443,17 @@ pub(crate) mod tests {
     fn release_package_smokes_exact_bytes_checks_version_and_cleans_failures() {
         for (version, offline, succeeds) in [
             (
-                "ipnedir 0.2.3\n",
+                "ipnedir 0.2.4\n",
                 "# KIND AF IFACE STATE ADDRESS PREFIX DEFAULT RX TX SPEED MTU MAC\npub  4  -  -  -  -  -  -  -  -  -  -\npub  6  -  -  -  -  -  -  -  -  -  -\n",
                 true,
             ),
             (
-                "ipnedir 0.2.4\n",
+                "ipnedir 0.2.3\n",
                 "# KIND AF IFACE STATE ADDRESS PREFIX DEFAULT RX TX SPEED MTU MAC\npub  4  -  -  -  -  -  -  -  -  -  -\npub  6  -  -  -  -  -  -  -  -  -  -\n",
                 false,
             ),
             (
-                "ipnedir 0.2.3\n",
+                "ipnedir 0.2.4\n",
                 "RX TX public lookup not disabled\n",
                 false,
             ),
@@ -1710,7 +1710,7 @@ while True:
             )
             .unwrap();
             let before = fs::read_dir(&fixture.0).unwrap().count();
-            assert!(prepare_release("v0.2.3", &fixture.0).is_err(), "{fault}");
+            assert!(prepare_release("v0.2.4", &fixture.0).is_err(), "{fault}");
             assert_eq!(fs::read_dir(&fixture.0).unwrap().count(), before);
             assert!(!fixture.0.join("Formula").exists());
         }

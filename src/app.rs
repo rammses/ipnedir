@@ -8,6 +8,7 @@ use crate::{
     VERSION,
     cli::{self, Action},
     model::{Coverage, PublicReport, PublicValue, Report},
+    nameservers,
     platform::{Collector, NativeCollector},
     public::PublicSource,
     render,
@@ -16,9 +17,8 @@ use crate::{
     sample,
 };
 
-const USAGE: &str =
-    "Usage: ipnedir [--offline] [--plain | --pretty | --watch | --routing] | --help | --version\n";
-const HELP: &str = "ipnedir - grouped network report and live dashboard\n\nUsage: ipnedir [--offline] [--plain | --pretty | --watch | --routing] | --help | --version\n\n  --plain         Whitespace-delimited report\n  --pretty        Aligned report (default on terminal stdout)\n  --routing       Whitespace-delimited routing table; local data only\n  --watch         Live dashboard (terminal stdin and stdout, TERM other than dumb)\n  --offline       Local sample only; no public HTTP or DNS work\n  --help, -h      Show this help without collection or network work\n  --version, -V   Show version without collection or network work\n\nThe interface report and watch contact IPv4/IPv6 icanhazip endpoints over HTTPS, revealing\nthe respective egress IP to that service. Requests are direct (no proxies);\nVPN/system routing still applies. Failed or unfinished lookups are unavailable\nand do not delay the local report. RX/TX are best-effort one-second snapshot\ndeltas, not a bandwidth-capacity measurement. A replacement reusing the same\nindex/name with nondecreasing counters is indistinguishable from a continuing\ndevice. Use --offline for no requests.\n\nThe default command prints grouped tables, with known default routes first.\nWatch looks up public IPs once at startup, accepts results for three seconds,\nand shows observation age. Arrow keys or j/k navigate, Tab changes focus,\nSpace pauses the display, ? opens help, and q quits. NO_COLOR disables color.\n";
+const USAGE: &str = "Usage: ipnedir [--offline] [--plain | --pretty | --watch | --routing | --nameservers] | --help | --version\n";
+const HELP: &str = "ipnedir - grouped network report and live dashboard\n\nUsage: ipnedir [--offline] [--plain | --pretty | --watch | --routing | --nameservers] | --help | --version\n\n  --plain         Whitespace-delimited report\n  --pretty        Aligned report (default on terminal stdout)\n  --routing       Whitespace-delimited routing table; local data only\n  --nameservers, --ns  Local DNS resolver settings\n  --watch         Live dashboard (terminal stdin and stdout, TERM other than dumb)\n  --offline       Local sample only; no public HTTP or DNS work\n  --help, -h      Show this help without collection or network work\n  --version, -V   Show version without collection or network work\n\nThe interface report and watch contact IPv4/IPv6 icanhazip endpoints over HTTPS, revealing\nthe respective egress IP to that service. Requests are direct (no proxies);\nVPN/system routing still applies. Failed or unfinished lookups are unavailable\nand do not delay the local report. RX/TX are best-effort one-second snapshot\ndeltas, not a bandwidth-capacity measurement. A replacement reusing the same\nindex/name with nondecreasing counters is indistinguishable from a continuing\ndevice. Use --offline for no requests.\n\nThe default command prints grouped tables, with known default routes first.\nWatch looks up public IPs once at startup, accepts results for three seconds,\nand shows observation age. Arrow keys or j/k navigate, Tab changes focus,\nSpace pauses the display, ? opens help, and q quits. NO_COLOR disables color.\n";
 
 pub trait Clock {
     fn now(&self) -> Instant;
@@ -49,6 +49,16 @@ pub fn run<C: Collector, P: PublicSource>(
         Ok(Action::Help) => return output(out, err, HELP),
         Ok(Action::Version) => return output(out, err, &format!("ipnedir {VERSION}\n")),
         Ok(Action::Routing) => return routing(out, err),
+        Ok(Action::Nameservers) => {
+            return match nameservers::report() {
+                Ok(report) => output(out, err, &report),
+                Err(error) => {
+                    let diagnostic = render::escape(error.to_string().as_bytes());
+                    let _ = writeln!(err, "ipnedir: DNS configuration unavailable: {diagnostic}");
+                    1
+                }
+            };
+        }
         Ok(Action::Run { offline, format }) => (offline, format),
         Ok(Action::Watch { .. }) => {
             return usage_error(

@@ -235,7 +235,7 @@ fn cli_process_version_uses_package_version_without_ansi_or_errors() {
     for arg in ["--version", "-V"] {
         let output = invoke(&[arg]);
         assert_eq!(output.status.code(), Some(0));
-        assert_eq!(output.stdout, b"ipnedir 0.2.3\n");
+        assert_eq!(output.stdout, b"ipnedir 0.2.4\n");
         assert!(output.stderr.is_empty());
     }
 }

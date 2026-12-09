@@ -4,6 +4,7 @@ use std::ffi::OsString;
 pub enum Action {
     Watch { offline: bool },
     Routing,
+    Nameservers,
     Help,
     Version,
     Run { offline: bool, format: Format },
@@ -25,6 +26,7 @@ pub fn parse(args: &[OsString]) -> Result<Action, UsageError> {
     let mut offline = false;
     let mut watch = false;
     let mut routing = false;
+    let mut nameservers = false;
     let mut format = Format::Auto;
     for arg in args {
         let next = match arg
@@ -37,6 +39,10 @@ pub fn parse(args: &[OsString]) -> Result<Action, UsageError> {
             }
             "--routing" => {
                 routing = true;
+                continue;
+            }
+            "--nameservers" | "--ns" => {
+                nameservers = true;
                 continue;
             }
             "--watch" => {
@@ -69,10 +75,14 @@ pub fn parse(args: &[OsString]) -> Result<Action, UsageError> {
         action = Some(next);
     }
     match action {
-        Some(_) if offline || watch || routing || format != Format::Auto => Err(UsageError(
-            "distinct action modes cannot be combined".into(),
-        )),
+        Some(_) if offline || watch || routing || nameservers || format != Format::Auto => Err(
+            UsageError("distinct action modes cannot be combined".into()),
+        ),
         Some(action) => Ok(action),
+        None if nameservers && (routing || watch || format == Format::Pretty) => Err(UsageError(
+            "--nameservers cannot be combined with --routing, --watch or --pretty".into(),
+        )),
+        None if nameservers => Ok(Action::Nameservers),
         None if routing && (watch || format == Format::Pretty) => Err(UsageError(
             "--routing cannot be combined with --watch or --pretty".into(),
         )),
